@@ -66,4 +66,13 @@ def failure_details(exc: BaseException) -> str:
         causes.append(details)
         original = current.orig if isinstance(current, StatementError) else None
         current = original or current.__cause__ or current.__context__
-    return json.dumps(causes)
+
+    output: str = ""
+    for cause in causes:
+        output += (
+            f"\n\t-> [{cause['type']}] \"{cause.get('reason', 'NO REASON')}\" |"
+            f" {' -> '.join(cause.get('frames', []))}"
+        )
+
+    return output
+    # return json.dumps(causes)
