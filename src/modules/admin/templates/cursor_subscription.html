@@ -35,16 +35,16 @@
             {# nosemgrep: django-no-csrf-token -- Origin/Referer enforced by CSRFProtectionMiddleware. #}
             <form method="post">
                 <button type="submit" name="action" value="refresh" class="btn btn-secondary mb-3">Refresh models</button>
-                {% for model in catalog %}
-                <label class="form-check">
-                    <input class="form-check-input" type="checkbox" name="models" value="{{ model }}"{% if model in approved %} checked{% endif %}>
-                    <span class="form-check-label">{{ model }}</span>
+                <label for="model-filter" class="form-label">Filter models</label>
+                <input id="model-filter" class="form-control mb-2" type="search" placeholder="Search by name">
+                <label class="form-check mb-3">
+                    <input id="selected-only" class="form-check-input" type="checkbox">
+                    <span class="form-check-label">Selected models only</span>
                 </label>
-                {% endfor %}
-                {% for model in unavailable %}
-                <label class="form-check">
-                    <input class="form-check-input" type="checkbox" name="models" value="{{ model }}" checked>
-                    <span class="form-check-label">{{ model }} (Unavailable)</span>
+                {% for model in (catalog + unavailable) | unique | sort(case_sensitive=false) %}
+                <label class="form-check cursor-model">
+                    <input class="form-check-input" type="checkbox" name="models" value="{{ model }}"{% if model in approved %} checked{% endif %}>
+                    <span class="form-check-label">{{ model }}{% if model in unavailable %} (Unavailable){% endif %}</span>
                 </label>
                 {% endfor %}
                 {% if catalog_ready %}
@@ -60,6 +60,25 @@
         </div>
     </div>
 </div>
+{% if status.state == "logged_in" %}
+<script>
+    const modelFilter = document.getElementById("model-filter");
+    const selectedOnly = document.getElementById("selected-only");
+    const modelRows = document.querySelectorAll(".cursor-model");
+    function filterModels() {
+        const query = modelFilter.value.trim().toLocaleLowerCase();
+        modelRows.forEach((row) => {
+            const checkbox = row.querySelector('input[name="models"]');
+            const visible = checkbox.value.toLocaleLowerCase().includes(query) &&
+                (!selectedOnly.checked || checkbox.checked);
+            row.style.display = visible ? "" : "none";
+        });
+    }
+    modelFilter.addEventListener("input", filterModels);
+    selectedOnly.addEventListener("change", filterModels);
+    modelRows.forEach((row) => row.addEventListener("change", filterModels));
+</script>
+{% endif %}
 {% if status.state == "pending" %}
 <script>
     const pollCursor = setInterval(async () => {

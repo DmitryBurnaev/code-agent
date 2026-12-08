@@ -1,6 +1,9 @@
 import typing
 from typing import Any, Iterator, Optional, ContextManager
+from unittest.mock import patch
 
+import httpx
+import pytest
 from httpx import Response
 
 from src.modules.cli import simple_ai_client
@@ -67,3 +70,39 @@ def test_process_stream_response_prints_content(capsys: Any) -> None:
     captured = capsys.readouterr()
     assert "chunk1 chunk2!" in captured.out
     assert out == "chunk1 chunk2!"
+
+
+def test_interactive_cursor_stream_keeps_history_and_uses_environment(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    requests: list[dict[str, Any]] = []
+
+    def stream(method: str, url: str, **kwargs: Any) -> MockStreamResponse:
+        assert method == "POST"
+        assert url == "http://example.test/api/ai-proxy/chat/completions"
+        assert kwargs["headers"] == {"Authorization": "Bearer test-token"}
+        requests.append(kwargs["json"])
+        return MockStreamResponse(
+            [b'data: {"choices":[{"delta":{"content":"answer"}}]}', b"data: [DONE]"]
+        )
+
+    monkeypatch.setenv("CLI_AI_VENDOR_URL", "http://example.test/api/ai-proxy")
+    monkeypatch.setenv("CLI_AI_API_TOKEN", "test-token")
+    monkeypatch.setenv("CLI_AI_MODEL", "cursor:fixture")
+    monkeypatch.setattr("sys.argv", ["client", "--interactive", "--stream"])
+    monkeypatch.setattr(httpx, "stream", stream)
+    with patch("builtins.input", side_effect=["first", "second", "/exit"]):
+        simple_ai_client.main()
+
+    assert len(requests) == 2
+    assert requests[0] == {
+        "model": "cursor:fixture",
+        "stream": True,
+        "messages": [{"role": "user", "content": "first"}],
+    }
+    assert requests[1]["messages"] == [
+        {"role": "user", "content": "first"},
+        {"role": "assistant", "content": "answer"},
+        {"role": "user", "content": "second"},
+    ]
+    assert capsys.readouterr().out.count("answer") == 2

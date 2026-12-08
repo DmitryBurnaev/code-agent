@@ -1,7 +1,6 @@
 """Failure diagnostics must explain operational failures without logging inputs."""
 
 import errno
-import json
 import logging
 from typing import AsyncGenerator, Callable
 from unittest.mock import AsyncMock, MagicMock
@@ -46,13 +45,12 @@ def test_diagnostics_keep_driver_reason_and_stack_without_exception_payload() ->
         raise query_failure()
     except IntegrityError as exc:
         detail = failure_details(exc)
-    causes = json.loads(detail)
-    assert causes[0]["type"] == "IntegrityError"
+    assert "[IntegrityError]" in detail
     assert "test_diagnostics_keep_driver_reason_and_stack" in detail
-    assert causes[1]["sqlstate"] == "23505"
-    assert causes[1]["reason"] == "unique constraint violation"
-    assert causes[1]["table_name"] == "users"
-    assert causes[1]["constraint_name"] == "users_username_key"
+    assert "sqlstate=23505" in detail
+    assert "unique constraint violation" in detail
+    assert "table_name=users" in detail
+    assert "constraint_name=users_username_key" in detail
     assert PRIVATE_VALUE not in detail
     assert "INSERT INTO" not in detail
     assert "password" not in detail
@@ -64,7 +62,7 @@ def test_diagnostics_keep_network_failure_and_handle_cyclic_causes() -> None:
     wrapper.__cause__ = exc
     exc.__cause__ = wrapper
     detail = failure_details(wrapper)
-    assert len(json.loads(detail)) == 2
+    assert detail.count("\n\t-> ") == 2
     assert "ECONNREFUSED" in detail
     assert PRIVATE_VALUE not in detail
 

@@ -128,31 +128,27 @@ and restores the previous access rules.
    ```
 
 2. Simple AI Client
-   ```bash   
-   # usage: simple_ai_client.py [-h] [--vendor VENDOR] [--vendor-url VENDOR_URL] [--model MODEL] [--token TOKEN] [--stream] [--prompt PROMPT]
-   #
-   # CLI for interacting with AI models (DeepSeek/OpenAI compatible API)
-   #
-   # options:
-   #    -h, --help            show this help message and exit
-   #    --vendor VENDOR       AI vendor (deepseek, ...)
-   #    --vendor-url VENDOR_URL
-   #                         AI vendor URL (https://api.deepseek.com/v1, ...)
-   #    --model MODEL         Model name (e.g. deepseek-chat)
-   #    --token TOKEN         Authorization token (or environment variable)
-   #    --stream              Stream mode
-   #    --prompt PROMPT       Prompt text
+   Configure an API token for a user with LLM and AI subscriptions permissions,
+   and choose an exact `cursor:<model-id>` enabled by the administrator.
+   The URL below is the Code Agent proxy, not the agents service itself.
 
-   # Example of running simple_ai_client via CLI
-   uv run python -m src.cli.simple_ai_client --vendor openai --prompt "Hi, how are you?" --user-id 1
+   ```bash
+   export CLI_AI_VENDOR_URL=http://localhost:8003/api/ai-proxy
+   export CLI_AI_API_TOKEN='<your-code-agent-api-token>'
+   export CLI_AI_MODEL='cursor:<enabled-model-id>'
 
-   # Example with additional parameters
-   uv run python -m src.cli.simple_ai_client --vendor openai --prompt "Tell me a joke" \
-     --user-id 1 --model gpt-3.5-turbo --temperature 0.7
+   # Interactive conversation with streamed output; exit with /exit or Ctrl-D.
+   uv run python -m src.modules.cli.simple_ai_client --interactive --stream
 
-   # To get help on all available options
-   uv run python -m src.cli.simple_ai_client --help
+   # One request; CLI arguments override environment variables.
+   uv run python -m src.modules.cli.simple_ai_client --vendor-url http://localhost:8003/api/ai-proxy \
+     --model 'cursor:<enabled-model-id>' --stream --prompt 'Hello!'
+
+   uv run python -m src.modules.cli.simple_ai_client --help
    ```
+   `--token` can override `CLI_AI_API_TOKEN`; the environment variable avoids
+   putting the token in shell history. Use `--subscription` to omit sampling
+   parameters when a subscription model does not use the `cursor:` prefix.
 3. User management (change password)
    ```bash
    # Usage: python -m src.modules.cli.management [OPTIONS]

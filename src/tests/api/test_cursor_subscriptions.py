@@ -234,6 +234,9 @@ def test_admin_subscription_view_and_openai_form(
     assert page.headers["Referrer-Policy"] == "same-origin"
     assert "Subscription models" in page.text
     assert "missing (Unavailable)" in page.text
+    assert 'id="model-filter"' in page.text
+    assert 'id="selected-only"' in page.text
+    assert page.text.index('value="auto"') < page.text.index('value="fixture"')
     assert public_client.post(panel, data={"action": "refresh"}).status_code == 403
     assert (
         public_client.post(panel, data={"action": "login"}, headers={"Origin": "null"}).status_code

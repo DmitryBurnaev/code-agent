@@ -1,7 +1,6 @@
 """Safe database and startup failure details, without exception payloads."""
 
 import errno
-import json
 from pathlib import Path
 import re
 import socket
@@ -69,10 +68,23 @@ def failure_details(exc: BaseException) -> str:
 
     output: str = ""
     for cause in causes:
+        frames = cause.get("frames")
+        frame_text = " -> ".join(str(frame) for frame in frames) if isinstance(frames, list) else ""
+        metadata = ", ".join(
+            f"{name}={cause[name]}"
+            for name in (
+                "sqlstate",
+                "errno",
+                "schema_name",
+                "table_name",
+                "column_name",
+                "constraint_name",
+            )
+            if name in cause
+        )
         output += (
             f"\n\t-> [{cause['type']}] \"{cause.get('reason', 'NO REASON')}\" |"
-            f" {' -> '.join(cause.get('frames', []))}"
+            f" {metadata} | {frame_text}"
         )
 
     return output
-    # return json.dumps(causes)
