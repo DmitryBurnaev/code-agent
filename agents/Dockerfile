@@ -21,7 +21,10 @@ FROM python:3.14-slim-trixie
 WORKDIR /app
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir --only-binary=:all: --require-hashes -r requirements.txt \
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends bubblewrap \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir --only-binary=:all: --require-hashes -r requirements.txt \
     && groupadd --gid 1008 cursor-agent \
     && useradd --uid 1008 --gid 1008 --no-create-home cursor-agent \
     && mkdir -p /var/lib/cursor-agent

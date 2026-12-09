@@ -24,6 +24,7 @@ and manually copy these files from the chosen release checkout:
 | Repository file | Server path |
 | --- | --- |
 | `etc/docker-compose.yml` | `/opt/code-agent/docker-compose.yml` |
+| `agents/cursor-seccomp.json` | `/opt/code-agent/cursor-seccomp.json` |
 | `etc/bin/*` | `/opt/code-agent/bin/` |
 | `etc/nginx.conf` | `/opt/code-agent/nginx.conf` |
 | `etc/code-agent.service` | `/opt/code-agent/code-agent.service` |
@@ -52,7 +53,7 @@ printf 'DOCKER_IMAGE=ghcr.io/dmitryburnaev/code-agent:RELEASE_TAG\n' > "${TARGET
 chown -R code-agent-srv:code-agent-srv "${TARGET_DIR}"
 usermod -a -G docker code-agent-srv
 find "${TARGET_DIR}" -type d -exec chmod 2770 {} +
-chmod 660 "${TARGET_DIR}/docker-compose.yml" "${TARGET_DIR}/nginx.conf" "${TARGET_DIR}/code-agent.service" "${TARGET_DIR}/.env.template" "${TARGET_DIR}/.version"
+chmod 660 "${TARGET_DIR}/docker-compose.yml" "${TARGET_DIR}/cursor-seccomp.json" "${TARGET_DIR}/nginx.conf" "${TARGET_DIR}/code-agent.service" "${TARGET_DIR}/.env.template" "${TARGET_DIR}/.version"
 chmod 770 "${TARGET_DIR}"/bin/*
 
 # make env-file
@@ -118,6 +119,16 @@ usage and billing. See [Cursor Terms](https://cursor.com/terms-of-service) and
    agents image from `agents/Dockerfile`.
    The Compose app reaches `http://agents:8080` on the private Compose network. The
    `cursor-auth` volume stores Cursor login state.
+   The agents service uses `bubblewrap` and `cursor-seccomp.json` for its nested
+   Cursor sandbox. The profile is based on Docker's default profile at Moby
+   revision `a0fa70805f742f7da15b367770d802ea2a86c68b`; it adds only the
+   namespace and mount syscalls needed by the sandbox. The extra rules permit
+   nested user namespaces and increase the kernel attack surface. Keep this
+   pinned profile updated alongside Docker's upstream security profile, and
+   ensure the host permits unprivileged user namespaces. This configuration was
+   verified on Docker Desktop ARM64; host security policies can still prevent
+   nested sandboxes. The upstream profile is licensed under Apache 2.0; its
+   license is included as `agents/MOBY-PROFILES-LICENSE` in the source checkout.
 3. Open **AI Vendors → Cursor subscription**, click **Connect Cursor**, and
    complete the browser login. Select the models to offer and click **Enable
    subscription**. Model IDs come from the connected account. Use **Refresh

@@ -60,9 +60,18 @@ RESTRICTIONS = {
 
 
 class CLIError(Exception):
-    def __init__(self, code: CursorErrorCode, status: int = 502) -> None:
+    def __init__(
+        self,
+        code: CursorErrorCode,
+        status: int = 502,
+        *,
+        reason: str = "unspecified",
+        exit_code: int | None = None,
+    ) -> None:
         self.code = code
         self.status = status
+        self.reason = reason
+        self.exit_code = exit_code
         super().__init__(code)
 
 
@@ -76,17 +85,26 @@ def parse_models(output: str) -> list[str]:
     return list(dict.fromkeys(models))
 
 
-def cli_failure(output: bytes) -> CLIError:
+def cli_failure(output: bytes, exit_code: int | None = None) -> CLIError:
     message = output.lower()
+    if b"sandbox mode is enabled but not available" in message:
+        return CLIError(
+            CursorErrorCode.SANDBOX_UNAVAILABLE,
+            503,
+            reason="sandbox_unavailable",
+            exit_code=exit_code,
+        )
     if any(word in message for word in (b"usage limit", b"rate limit", b"quota exceeded")):
-        return CLIError(CursorErrorCode.LIMIT, 429)
+        return CLIError(CursorErrorCode.LIMIT, 429, reason="cli_exit", exit_code=exit_code)
     if any(word in message for word in (b"not authenticated", b"not logged in", b"login required")):
-        return CLIError(CursorErrorCode.DISCONNECTED, 503)
+        return CLIError(CursorErrorCode.DISCONNECTED, 503, reason="cli_exit", exit_code=exit_code)
     if any(
         word in message for word in (b"unknown model", b"invalid model", b"model not available")
     ):
-        return CLIError(CursorErrorCode.MODEL_NOT_FOUND, 404)
-    return CLIError(CursorErrorCode.PROTOCOL)
+        return CLIError(
+            CursorErrorCode.MODEL_NOT_FOUND, 404, reason="cli_exit", exit_code=exit_code
+        )
+    return CLIError(CursorErrorCode.PROTOCOL, reason="cli_exit", exit_code=exit_code)
 
 
 class CursorCLI:
@@ -299,7 +317,7 @@ class CursorCLI:
                 async with asyncio.timeout(15), self._command("models") as process:
                     output, error = await process.communicate()
                     if process.returncode:
-                        raise cli_failure(error or output)
+                        raise cli_failure(error or output, process.returncode)
                 self.catalog = parse_models(output.decode(errors="replace"))
             except TimeoutError:
                 self.catalog_expires = 0
@@ -328,6 +346,8 @@ class CursorCLI:
                 asyncio.timeout(RUN_TIMEOUT),
                 self._command(
                     "--print",
+                    # The workspace is a fresh, empty directory owned by this service.
+                    "--trust",
                     "--mode",
                     "ask",
                     "--sandbox",
@@ -358,7 +378,11 @@ class CursorCLI:
                 CursorErrorCode.MODEL_NOT_FOUND,
             }:
                 self.error = code
-            logger.warning("Cursor run failed code=%s", code)
+            reason = exc.reason if isinstance(exc, CLIError) else type(exc).__name__
+            exit_code = exc.exit_code if isinstance(exc, CLIError) else None
+            logger.warning(
+                "Cursor run failed code=%s reason=%s exit_code=%s", code, reason, exit_code
+            )
             yield CursorFailure(code=code).model_dump_json() + "\n"
 
     async def _read_turn(
@@ -392,16 +416,21 @@ class CursorCLI:
         result: str | None = None
         try:
             async for line in stdout:
-                event = json.loads(line)
+                try:
+                    event = json.loads(line)
+                except ValueError, UnicodeDecodeError:
+                    raise CLIError(CursorErrorCode.PROTOCOL, reason="invalid_json") from None
                 if not isinstance(event, dict):
-                    raise CLIError(CursorErrorCode.PROTOCOL)
+                    raise CLIError(CursorErrorCode.PROTOCOL, reason="invalid_event")
                 event_type = event.get("type")
                 if event_type == "system" and event.get("subtype") == "init":
                     if event.get("apiKeySource") != "login":
-                        raise CLIError(CursorErrorCode.DISCONNECTED, 503)
+                        raise CLIError(
+                            CursorErrorCode.DISCONNECTED, 503, reason="unexpected_auth_source"
+                        )
                     authenticated = True
                 if event_type in {"tool_call", "tool_use"}:
-                    raise CLIError(CursorErrorCode.PROTOCOL)
+                    raise CLIError(CursorErrorCode.TOOL_UNAVAILABLE, 422, reason="tool_requested")
                 if (
                     authenticated
                     and event_type == "assistant"
@@ -418,10 +447,11 @@ class CursorCLI:
             exit_code = await process.wait()
             error_output = await reader
             if exit_code:
-                raise cli_failure(error_output)
+                raise cli_failure(error_output, exit_code)
             await writer
             if not authenticated or result is None:
-                raise CLIError(CursorErrorCode.PROTOCOL)
+                reason = "missing_auth_event" if not authenticated else "missing_success_result"
+                raise CLIError(CursorErrorCode.PROTOCOL, reason=reason, exit_code=exit_code)
             if not streamed and result:
                 yield CursorDelta(text=result).model_dump_json() + "\n"
             yield CursorDone().model_dump_json() + "\n"

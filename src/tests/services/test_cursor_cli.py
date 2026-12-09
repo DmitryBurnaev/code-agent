@@ -35,12 +35,22 @@ else:
     assert auth.is_file()
     assert args[args.index("--model") + 1] == "fixture"
     assert args[args.index("--mode") + 1] == "ask"
+    assert "--trust" in args
     assert "CURSOR_AGENTS_SECRET" not in os.environ
     config = json.loads((Path(os.environ["CURSOR_CONFIG_DIR"]) / "cli-config.json").read_text())
     assert "Shell(*)" in config["permissions"]["deny"]
     instruction, history = sys.stdin.read().split("\n", 1)
     assert instruction.startswith("Continue this conversation.")
     messages = json.loads(history)
+    if messages[-1]["content"] == "bad-json":
+        print("secret-prompt-and-token: raw unexpected output", flush=True)
+        sys.exit(0)
+    if messages[-1]["content"] == "cli-error":
+        print("secret-prompt-and-token: raw stderr", file=sys.stderr, flush=True)
+        sys.exit(7)
+    if messages[-1]["content"] == "sandbox-error":
+        print("Error: Sandbox mode is enabled but not available on this system", file=sys.stderr, flush=True)
+        sys.exit(1)
     print(json.dumps({"type": "system", "subtype": "init", "apiKeySource": "login"}), flush=True)
     print(json.dumps({
         "type": "assistant", "timestamp_ms": 1,
@@ -55,6 +65,8 @@ else:
         case "tool":
             print(json.dumps({"type": "tool_call", "subtype": "started"}), flush=True)
             sys.exit(1)
+        case "missing-result":
+            sys.exit(0)
     print(json.dumps({
         "type": "assistant", "message": {"content": [{"type": "text", "text": "hello"}]},
     }), flush=True)
@@ -134,10 +146,37 @@ async def test_runner_reaps_process_on_timeout(
 
 
 @pytest.mark.parametrize(
-    ("prompt", "code"), [("quota", "subscription_usage_limit"), ("tool", "upstream_error")]
+    ("prompt", "code"), [("quota", "subscription_usage_limit"), ("tool", "tool_unavailable")]
 )
 async def test_runner_reports_terminal_failure(cli: CursorCLI, prompt: str, code: str) -> None:
     await connect(cli)
     events = [json.loads(line) async for line in cli.run(run_request(prompt))]
     assert events[-1] == {"type": "error", "code": code}
     assert cli.status().error == code
+
+
+@pytest.mark.parametrize(
+    ("prompt", "reason", "exit_code"),
+    [
+        ("bad-json", "invalid_json", "None"),
+        ("cli-error", "cli_exit", "7"),
+        ("missing-result", "missing_success_result", "0"),
+        ("tool", "tool_requested", "None"),
+        ("sandbox-error", "sandbox_unavailable", "1"),
+    ],
+)
+async def test_failure_logs_safe_reason_without_cli_output(
+    cli: CursorCLI, prompt: str, reason: str, exit_code: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    await connect(cli)
+    events = [json.loads(line) async for line in cli.run(run_request(prompt))]
+    assert events[-1]["type"] == "error"
+    assert f"reason={reason}" in caplog.text
+    assert f"exit_code={exit_code}" in caplog.text
+    assert "secret-prompt-and-token" not in caplog.text
+
+
+async def test_runner_reports_unavailable_sandbox(cli: CursorCLI) -> None:
+    await connect(cli)
+    events = [json.loads(line) async for line in cli.run(run_request("sandbox-error"))]
+    assert events == [{"type": "error", "code": "sandbox_unavailable"}]

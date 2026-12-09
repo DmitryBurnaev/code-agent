@@ -63,6 +63,14 @@ ERRORS = {
     CursorErrorCode.BUSY: (429, "The Cursor service is busy."),
     CursorErrorCode.LIMIT: (429, "The Cursor subscription usage limit was reached."),
     CursorErrorCode.MODEL_NOT_FOUND: (404, "The requested Cursor model is unavailable."),
+    CursorErrorCode.TOOL_UNAVAILABLE: (
+        422,
+        "The model requested a tool. This test chat supports text only; web browsing and other tools are unavailable.",
+    ),
+    CursorErrorCode.SANDBOX_UNAVAILABLE: (
+        503,
+        "Cursor sandbox is unavailable in the agents container. Check sandbox support and container isolation settings.",
+    ),
 }
 
 

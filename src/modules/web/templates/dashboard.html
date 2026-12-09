@@ -61,4 +61,27 @@
     </article>
     {% endif %}
 </section>
+{% if feature_access.can_use_llm %}
+<section class="dashboard-chat" aria-labelledby="dashboard-chat-title">
+    <div class="dashboard-chat-heading">
+        <div><h2 id="dashboard-chat-title">Model test</h2><p>Check streaming responses. Each message is independent.</p></div>
+        <span class="dashboard-chat-badge">No history saved</span>
+    </div>
+    <div id="chat-messages" class="dashboard-chat-messages" aria-live="polite" aria-relevant="additions text">
+        <p class="dashboard-chat-empty">Choose a model and send a message to get started.</p>
+    </div>
+    <p id="chat-status" class="dashboard-chat-status" role="status">Loading models…</p>
+    <form id="dashboard-chat-form" class="dashboard-chat-form">
+        <label class="visually-hidden" for="chat-model">Model</label>
+        <select id="chat-model" aria-label="Model" required disabled><option value="">Loading models…</option></select>
+        <label class="visually-hidden" for="chat-prompt">Message</label>
+        <textarea id="chat-prompt" rows="1" maxlength="32000" placeholder="Write a test message…" required></textarea>
+        <button id="chat-send" class="primary-button" type="submit" disabled>Send</button>
+    </form>
+</section>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+{% if feature_access.can_use_llm %}<script src="/static/js/dashboard-chat.js?v={{ static_assets_version }}" defer></script>{% endif %}
 {% endblock %}

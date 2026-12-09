@@ -5,8 +5,8 @@ import logging
 from typing import Annotated, Any, NamedTuple, TypeAlias
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Depends, Request
-from starlette.responses import HTMLResponse, RedirectResponse
+from fastapi import APIRouter, Depends, HTTPException, Request
+from starlette.responses import HTMLResponse, RedirectResponse, Response
 from starlette.templating import Jinja2Templates
 
 from src.constants import APP_DIR
@@ -18,12 +18,14 @@ from src.modules.web.auth import (
     login_web_user,
     logout_web_user,
 )
-from src.settings import AppSettings, get_app_settings
+from src.settings import AppSettings, SettingsDep, get_app_settings
 from src.modules.time_tracker import TimeTrackerService
 from src.modules.time_tracker.service import TimeTrackerValidationError
 from src.exceptions import BalanceProviderError, BalanceProviderNotConfiguredError
-from src.models import Balance
+from src.models import Balance, ChatRequest, ModelListResponse
 from src.services.balances import SelectelBalanceProvider
+from src.services.proxy import ProxyEndpoint, ProxyRequestData, ProxyService
+from src.services.vendors import VendorService
 from src.utils import utcnow
 from src.modules.auth.permissions import Permission, has_permission
 from src.modules.auth.dependencies import WebAccess
@@ -35,8 +37,11 @@ dashboard_access = WebAccess()
 dashboard_router = APIRouter(dependencies=[Depends(dashboard_access)], include_in_schema=False)
 tracker_access = WebAccess(Permission.TIME_TRACKING)
 tracker_router = APIRouter(dependencies=[Depends(tracker_access)], include_in_schema=False)
+chat_access = WebAccess(Permission.LLM)
+chat_router = APIRouter(dependencies=[Depends(chat_access)], include_in_schema=False)
 DashboardUser: TypeAlias = Annotated[User, Depends(dashboard_access)]
 TrackerUser: TypeAlias = Annotated[User, Depends(tracker_access)]
+ChatUser: TypeAlias = Annotated[User, Depends(chat_access)]
 templates = Jinja2Templates(directory=APP_DIR / "modules" / "web" / "templates")
 MOSCOW_TIME_ZONE = timezone(timedelta(hours=3))
 STATIC_ASSETS_DIR = APP_DIR / "static"
@@ -93,7 +98,11 @@ def get_app_version(request: Request) -> str:
 
 def static_assets_version() -> str:
     """Return a cache-busting version that changes with the web assets."""
-    assets = (STATIC_ASSETS_DIR / "css" / "code-agent.css", STATIC_ASSETS_DIR / "js" / "web-ui.js")
+    assets = (
+        STATIC_ASSETS_DIR / "css" / "code-agent.css",
+        STATIC_ASSETS_DIR / "js" / "web-ui.js",
+        STATIC_ASSETS_DIR / "js" / "dashboard-chat.js",
+    )
     return str(max(asset.stat().st_mtime_ns for asset in assets))
 
 
@@ -215,7 +224,7 @@ async def dashboard_balance(settings: AppSettings) -> Balance | None:
     """Load the optional Selectel balance without breaking the Dashboard on failure."""
     try:
         return await SelectelBalanceProvider(settings).get_balance()
-    except (BalanceProviderError, BalanceProviderNotConfiguredError):
+    except BalanceProviderError, BalanceProviderNotConfiguredError:
         logging.getLogger(__name__).warning("Dashboard balance is unavailable")
         return None
     except Exception:
@@ -393,6 +402,39 @@ async def time_tracker(request: Request, user: TrackerUser) -> HTMLResponse:
     )
 
 
+@chat_router.get("/dashboard/chat/models")
+async def dashboard_chat_models(
+    user: ChatUser, settings: SettingsDep, response: Response
+) -> ModelListResponse:
+    """List the signed-in user's available models without exposing API tokens."""
+    response.headers["Cache-Control"] = "no-store"
+    return ModelListResponse(data=await VendorService(settings).get_list_models(user=user))
+
+
+@chat_router.post("/dashboard/chat/completions", response_model=None)
+async def dashboard_chat_completion(
+    request: Request, body: ChatRequest, user: ChatUser, settings: SettingsDep
+) -> Response:
+    """Stream a single test message without persisting or forwarding chat history."""
+    if (
+        not body.stream
+        or len(body.messages) != 1
+        or body.messages[0].role != "user"
+        or not body.messages[0].content.strip()
+        or len(body.messages[0].content) > 32000
+    ):
+        raise HTTPException(
+            status_code=400, detail="Send one nonempty user message with streaming enabled."
+        )
+    data = ProxyRequestData(
+        method="POST", headers={}, query_params={}, body=body, user=user, request=request
+    )
+    async with ProxyService(settings) as service:
+        response = await service.handle_request(data, ProxyEndpoint.CHAT_COMPLETION)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @tracker_router.post("/time-tracker/timer/start", response_model=None)
 async def start_timer(request: Request, user: TrackerUser) -> RedirectResponse:
     """Start a timer for the signed-in user."""
@@ -504,3 +546,4 @@ async def delete_time_entry(entry_id: int, request: Request, user: TrackerUser) 
 router.include_router(public_router)
 router.include_router(dashboard_router)
 router.include_router(tracker_router)
+router.include_router(chat_router)

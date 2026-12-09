@@ -21,6 +21,8 @@ class CursorErrorCode(StrEnum):
     BUSY = "agents_busy"
     LIMIT = "subscription_usage_limit"
     MODEL_NOT_FOUND = "model_not_found"
+    TOOL_UNAVAILABLE = "tool_unavailable"
+    SANDBOX_UNAVAILABLE = "sandbox_unavailable"
 
 
 class CursorStatus(BaseModel):

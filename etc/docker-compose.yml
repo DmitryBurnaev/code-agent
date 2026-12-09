@@ -46,7 +46,7 @@ services:
     networks: [cursor-link, cursor-egress]
     read_only: true
     init: true
-    security_opt: ["no-new-privileges:true"]
+    security_opt: ["no-new-privileges:true", "seccomp=./cursor-seccomp.json"]
     cap_drop: [ALL]
     cap_add: [CHOWN, KILL, SETGID, SETUID, DAC_OVERRIDE]
     tmpfs: ["/tmp:mode=1777,nosuid,nodev,noexec"]

@@ -14,7 +14,8 @@ from starlette.responses import JSONResponse, StreamingResponse
 from starlette.requests import Request
 from starlette.testclient import TestClient
 
-from src.db.models import BaseModel, Token, User, TimeEntry
+from src.db.models import BaseModel, Token, User, TimeEntry, Vendor
+from src.constants import VendorMode
 from src.db.repositories import (
     TokenRepository,
     UserRepository,
@@ -33,6 +34,9 @@ from src.modules.auth.tokens import GeneratedToken, make_api_token
 from src.modules.time_tracker.service import TimeTrackerService
 from src.modules.web import views
 from src.settings import AppSettings, get_app_settings
+from src.services.proxy import ProxyService
+
+PROXY_HANDLE_REQUEST = ProxyService.handle_request
 
 API_ROUTES = (
     ("GET", "/api/system/health/", Permission.SYSTEM_API),
@@ -256,6 +260,100 @@ def test_llm_permission_covers_streaming(
     user.can_use_llm = False
     assert permission_client.post("/api/ai-proxy/chat/completions", json=payload).status_code == 403
     handler.assert_awaited_once()
+
+
+@pytest.mark.parametrize("superuser", [False, True])
+def test_dashboard_chat_access_and_session_revocation(
+    permission_client: TestClient, user: User, superuser: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    models = AsyncMock(return_value=[])
+    handler = AsyncMock(
+        return_value=StreamingResponse(iter(["data: [DONE]\n\n"]), media_type="text/event-stream")
+    )
+    monkeypatch.setattr("src.services.vendors.VendorService.get_list_models", models)
+    monkeypatch.setattr("src.services.proxy.ProxyService.handle_request", handler)
+    payload = {
+        "model": "cursor:test",
+        "messages": [{"role": "user", "content": "Hi"}],
+        "stream": True,
+    }
+    assert (
+        permission_client.get("/dashboard/chat/models", follow_redirects=False).status_code == 303
+    )
+    permission_client.post("/login", data={"username": "agent", "password": "secret"})
+    assert "dashboard-chat-form" not in permission_client.get("/").text
+    assert permission_client.get("/dashboard/chat/models").status_code == 403
+    assert permission_client.post("/dashboard/chat/completions", json=payload).status_code == 403
+    models.assert_not_awaited()
+    handler.assert_not_awaited()
+
+    user.is_admin = superuser
+    user.can_use_llm = not superuser
+    assert "dashboard-chat-form" in permission_client.get("/").text
+    assert permission_client.get("/dashboard/chat/models").status_code == 200
+    response = permission_client.post("/dashboard/chat/completions", json=payload)
+    assert response.status_code == 200
+    assert response.text == "data: [DONE]\n\n"
+    assert response.headers["cache-control"] == "no-store"
+    call = handler.await_args
+    assert call is not None
+    assert call.args[0].user is user
+    assert call.args[0].body.messages[0].content == "Hi"
+    assert (
+        permission_client.post(
+            "/dashboard/chat/completions", json=payload, headers={"Origin": "https://evil.test"}
+        ).status_code
+        == 403
+    )
+    assert (
+        permission_client.post(
+            "/dashboard/chat/completions",
+            json=payload | {"messages": [{"role": "user", "content": "Hi"}] * 2},
+        ).status_code
+        == 400
+    )
+    user.is_admin = False
+    user.can_use_llm = False
+    assert permission_client.get("/dashboard/chat/models").status_code == 403
+    assert permission_client.post("/dashboard/chat/completions", json=payload).status_code == 403
+    handler.assert_awaited_once()
+    user.is_active = False
+    assert (
+        permission_client.get("/dashboard/chat/models", follow_redirects=False).status_code == 303
+    )
+
+
+def test_dashboard_chat_enforces_cursor_subscription_permission(
+    permission_client: TestClient, user: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vendor = Vendor(
+        slug="cursor",
+        auth_mode=VendorMode.SUBSCRIPTION,
+        is_active=True,
+        subscription_models=["fixture"],
+    )
+    monkeypatch.setattr(ProxyService, "handle_request", PROXY_HANDLE_REQUEST)
+    monkeypatch.setattr(
+        ProxyService, "_extract_vendor_requested", AsyncMock(return_value=(vendor, "fixture"))
+    )
+    cursor = AsyncMock(
+        return_value=StreamingResponse(iter(["data: [DONE]\n\n"]), media_type="text/event-stream")
+    )
+    monkeypatch.setattr("src.services.proxy.cursor_chat", cursor)
+    user.can_use_llm = True
+    permission_client.post("/login", data={"username": "agent", "password": "secret"})
+    payload = {
+        "model": "cursor:fixture",
+        "messages": [{"role": "user", "content": "Hi"}],
+        "stream": True,
+    }
+    assert permission_client.post("/dashboard/chat/completions", json=payload).status_code == 403
+    cursor.assert_not_awaited()
+    user.can_use_ai_subscriptions = True
+    assert permission_client.post("/dashboard/chat/completions", json=payload).status_code == 200
+    cursor.assert_awaited_once()
+    user.can_use_ai_subscriptions = False
+    assert permission_client.post("/dashboard/chat/completions", json=payload).status_code == 403
 
 
 @pytest.mark.parametrize("method,path", TRACKER_ROUTES)

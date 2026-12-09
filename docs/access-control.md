@@ -31,7 +31,7 @@ catalog is `src/modules/auth/permissions.py`.
 | --- | --- | --- |
 | `ADMIN_PANEL` | `can_access_admin` | Admin login, user/permission management and existing administrative configuration |
 | `SYSTEM_API` | `can_access_system_api` | System health and information API |
-| `LLM` | `can_use_llm` | Model listing, chat completions, streaming and cancellation through the proxy API |
+| `LLM` | `can_use_llm` | Model listing, chat completions, streaming and cancellation through the proxy API, and the Dashboard model test chat |
 | `AI_SUBSCRIPTIONS` | `can_use_ai_subscriptions` | Models and chat through the shared Cursor subscription, in addition to `LLM` |
 | `TIME_TRACKING` | `can_use_time_tracking` | Tracker pages, timer/entry operations and Dashboard tracking widgets |
 | `BILLING` | `can_access_billing` | Balance API and Dashboard balance widget |
@@ -93,6 +93,9 @@ vendors, the proxy also checks `AI_SUBSCRIPTIONS` before fetching the catalog or
 starting a completion. Removing the grant hides subscription models and causes
 direct requests to return 403 on the next request, including with existing tokens.
 The Cursor connection and model allowlist are administered under `ADMIN_PANEL`.
+The Dashboard test chat uses the current web session and the same LLM and
+subscription checks. Each request contains one user message; the application
+does not persist the conversation.
 
 Imports stay in the module's top import section. `src/application.py` holds the
 shared application type, and the web package does not eagerly import its views;
