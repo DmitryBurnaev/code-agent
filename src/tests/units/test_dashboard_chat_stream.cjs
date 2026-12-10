@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
 
-test("dashboard renders split SSE chunks as they arrive and sends no history", async () => {
+test("chat renders split SSE chunks and keeps conversation context in memory", async () => {
     class Element {
         constructor() { this.children = []; this.value = ""; this.textContent = ""; this.disabled = false; this.classList = {toggle() {}}; }
         addEventListener(name, callback) { this[name] = callback; }
@@ -14,14 +14,20 @@ test("dashboard renders split SSE chunks as they arrive and sends no history", a
         focus() {}
         remove() {}
     }
-    const elements = Object.fromEntries(["dashboard-chat-form", "chat-model", "chat-prompt", "chat-send", "chat-messages", "chat-status"].map((id) => [id, new Element()]));
+    const elements = Object.fromEntries(["dashboard-chat-form", "chat-model", "chat-prompt", "chat-send", "chat-messages", "chat-status", "chat-web-search"].map((id) => [id, new Element()]));
+    elements["chat-web-search"].checked = true;
     let controller;
     const stream = new ReadableStream({start(value) { controller = value; }});
-    let payload;
+    const payloads = [];
     const fetch = async (url, options) => {
         if (url.endsWith("/models")) return {ok: true, json: async () => ({data: [{id: "cursor:test"}]})};
-        payload = JSON.parse(options.body);
-        return {ok: true, body: stream};
+        payloads.push(JSON.parse(options.body));
+        if (payloads.length === 1) return {ok: true, body: stream};
+        const second = new ReadableStream({start(controller) {
+            controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"Again"}}]}\n\ndata: [DONE]\n\n'));
+            controller.close();
+        }});
+        return {ok: true, body: second};
     };
     const document = {getElementById: (id) => elements[id], createElement: () => new Element()};
     const Option = function (label, value) { this.label = label; this.value = value; };
@@ -35,10 +41,17 @@ test("dashboard renders split SSE chunks as they arrive and sends no history", a
     controller.enqueue(encoder.encode('lo"}}]}\n\n'));
     await new Promise(setImmediate);
     assert.equal(elements["chat-messages"].children[1].textContent, "Hello");
-    assert.deepEqual(payload, {model: "cursor:test", messages: [{role: "user", content: "Hello"}], stream: true});
+    assert.deepEqual(payloads[0], {model: "cursor:test", messages: [{role: "user", content: "Hello"}], stream: true});
     controller.enqueue(encoder.encode('data: [DONE]\n\n'));
     await pending;
     assert.equal(elements["chat-status"].textContent, "");
+    elements["chat-prompt"].value = "Next";
+    await elements["dashboard-chat-form"].submit({preventDefault() {}});
+    assert.deepEqual(payloads[1].messages, [
+        {role: "user", content: "Hello"},
+        {role: "assistant", content: "Hello"},
+        {role: "user", content: "Next"},
+    ]);
 });
 
 test("dashboard displays the model service's error message", async () => {
@@ -52,7 +65,7 @@ test("dashboard displays the model service's error message", async () => {
         focus() {}
         remove() {}
     }
-    const elements = Object.fromEntries(["dashboard-chat-form", "chat-model", "chat-prompt", "chat-send", "chat-messages", "chat-status"].map((id) => [id, new Element()]));
+    const elements = Object.fromEntries(["dashboard-chat-form", "chat-model", "chat-prompt", "chat-send", "chat-messages", "chat-status", "chat-web-search"].map((id) => [id, new Element()]));
     const document = {getElementById: (id) => elements[id], createElement: () => new Element()};
     const fetch = async (url) => url.endsWith("/models")
         ? {ok: true, json: async () => ({data: [{id: "cursor:test"}]})}

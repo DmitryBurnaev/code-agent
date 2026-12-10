@@ -11,7 +11,7 @@ import httpx
 import pytest
 
 from agents.app import CursorCLI, create_app
-from agents.protocol import CursorMessage, CursorRun
+from agents.protocol import CursorMessage, CursorRun, CursorTool
 
 FAKE_CLI = r"""
 import json
@@ -52,6 +52,13 @@ else:
         print("Error: Sandbox mode is enabled but not available on this system", file=sys.stderr, flush=True)
         sys.exit(1)
     print(json.dumps({"type": "system", "subtype": "init", "apiKeySource": "login"}), flush=True)
+    if messages[-1]["content"] == "client-tool":
+        assert "--approve-mcps" in args
+        assert config["permissions"]["allow"] == ["Mcp(client-tools:*)"]
+        assert "Mcp(*:*)" not in config["permissions"]["deny"]
+        print(json.dumps({"type": "tool_call", "subtype": "started", "tool_call": {"getMcpToolsToolCall": {"args": {"server": "client-tools"}}}}), flush=True)
+        print(json.dumps({"type": "tool_call", "subtype": "started", "tool_call": {"mcpToolCall": {"args": {"serverIdentifier": "client-tools", "toolName": "weather", "args": {"city": "Paris"}}}}}), flush=True)
+        time.sleep(60)
     print(json.dumps({
         "type": "assistant", "timestamp_ms": 1,
         "message": {"content": [{"type": "text", "text": "hello"}]},
@@ -180,3 +187,24 @@ async def test_runner_reports_unavailable_sandbox(cli: CursorCLI) -> None:
     await connect(cli)
     events = [json.loads(line) async for line in cli.run(run_request("sandbox-error"))]
     assert events == [{"type": "error", "code": "sandbox_unavailable"}]
+
+
+async def test_runner_returns_client_tool_without_executing_it(
+    cli: CursorCLI, caplog: pytest.LogCaptureFixture
+) -> None:
+    await connect(cli)
+    payload = run_request("client-tool")
+    payload.tools = [CursorTool(name="weather", parameters={"type": "object"})]
+    run = cli.run(payload)
+    first = json.loads(await anext(run))
+    assert cli.process is None
+    assert not cli.lock.locked()
+    events = [first, *[json.loads(line) async for line in run]]
+    assert len(events) == 1
+    assert events[0]["type"] == "tool_call"
+    assert events[0]["name"] == "weather"
+    assert json.loads(events[0]["arguments"]) == {"city": "Paris"}
+    assert events[0]["id"].startswith("call_")
+    assert "Paris" not in caplog.text
+    assert cli.process is None
+    assert not cli.lock.locked()

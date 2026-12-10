@@ -281,7 +281,10 @@ def test_dashboard_chat_access_and_session_revocation(
         permission_client.get("/dashboard/chat/models", follow_redirects=False).status_code == 303
     )
     permission_client.post("/login", data={"username": "agent", "password": "secret"})
-    assert "dashboard-chat-form" not in permission_client.get("/").text
+    dashboard = permission_client.get("/")
+    assert "dashboard-chat-form" not in dashboard.text
+    assert 'href="/ai-chat"' not in dashboard.text
+    assert permission_client.get("/ai-chat").status_code == 403
     assert permission_client.get("/dashboard/chat/models").status_code == 403
     assert permission_client.post("/dashboard/chat/completions", json=payload).status_code == 403
     models.assert_not_awaited()
@@ -289,7 +292,12 @@ def test_dashboard_chat_access_and_session_revocation(
 
     user.is_admin = superuser
     user.can_use_llm = not superuser
-    assert "dashboard-chat-form" in permission_client.get("/").text
+    dashboard = permission_client.get("/")
+    assert "dashboard-chat-form" not in dashboard.text
+    assert 'href="/ai-chat"' in dashboard.text
+    page = permission_client.get("/ai-chat")
+    assert page.status_code == 200
+    assert "dashboard-chat-form" in page.text
     assert permission_client.get("/dashboard/chat/models").status_code == 200
     response = permission_client.post("/dashboard/chat/completions", json=payload)
     assert response.status_code == 200
@@ -308,12 +316,14 @@ def test_dashboard_chat_access_and_session_revocation(
     assert (
         permission_client.post(
             "/dashboard/chat/completions",
-            json=payload | {"messages": [{"role": "user", "content": "Hi"}] * 2},
+            json=payload | {"messages": [{"role": "assistant", "content": "Hi"}]},
         ).status_code
         == 400
     )
     user.is_admin = False
     user.can_use_llm = False
+    assert 'href="/ai-chat"' not in permission_client.get("/").text
+    assert permission_client.get("/ai-chat").status_code == 403
     assert permission_client.get("/dashboard/chat/models").status_code == 403
     assert permission_client.post("/dashboard/chat/completions", json=payload).status_code == 403
     handler.assert_awaited_once()

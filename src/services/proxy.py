@@ -54,6 +54,7 @@ class ProxyRequestData:
 
     user: User | None = field(default=None, compare=False, repr=False)
     request: Request | None = field(default=None, compare=False, repr=False)
+    web_search: bool = False
 
 
 class ProxyService:
@@ -175,6 +176,7 @@ class ProxyService:
                 vendor.subscription_models,
                 request_data.request,
                 request_data.user.id if request_data.user else None,
+                web_search=request_data.web_search,
             )
         llm_vendor = LLMVendor.from_vendor(vendor)
 
@@ -187,7 +189,7 @@ class ProxyService:
             request_data.body.model = actual_model
             is_streaming = request_data.body.stream
             body = {
-                **request_data.body.model_dump(),
+                **request_data.body.model_dump(exclude_unset=True),
                 **request_data.body.get_extra_params(),
             }
 

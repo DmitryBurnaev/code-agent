@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import aclosing, asynccontextmanager, suppress
+from copy import deepcopy
 import hmac
 import json
 import logging
@@ -12,13 +13,15 @@ import re
 import signal
 import tempfile
 from time import monotonic
-from typing import Annotated, Literal
+from typing import Annotated, Literal, cast
+from uuid import uuid4
 
 from anyio import CancelScope
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from starlette.responses import JSONResponse, StreamingResponse
 from starlette.types import Receive, Scope, Send
 
+from agents.acp import ACPError, stream_web_search
 from agents.protocol import (
     MAX_CURSOR_HISTORY_BYTES,
     MODEL_ID,
@@ -30,6 +33,8 @@ from agents.protocol import (
     CursorModels,
     CursorRun,
     CursorStatus,
+    CursorTool,
+    CursorToolCall,
     is_cursor_login_url,
 )
 
@@ -119,6 +124,7 @@ class CursorCLI:
         self.catalog: list[str] = []
         self.catalog_expires = 0.0
         self.logging_out = False
+        self.workspace: Path | None = None
 
     def status(self) -> CursorStatus:
         if self.login_task is not None and not self.login_task.done():
@@ -136,7 +142,11 @@ class CursorCLI:
 
     @asynccontextmanager
     async def _command(
-        self, *args: str, merge_output: bool = False, save_auth: bool = True
+        self,
+        *args: str,
+        merge_output: bool = False,
+        save_auth: bool = True,
+        client_tools: list[CursorTool] | None = None,
     ) -> AsyncGenerator[asyncio.subprocess.Process]:
         with tempfile.TemporaryDirectory(prefix="cursor-") as directory:
             home = Path(directory).resolve()
@@ -144,7 +154,43 @@ class CursorCLI:
             config = home / ".cursor"
             workspace.mkdir()
             config.mkdir()
-            (config / "cli-config.json").write_text(json.dumps(RESTRICTIONS), encoding="utf-8")
+            restrictions = deepcopy(RESTRICTIONS)
+            if client_tools:
+                permissions = cast(dict[str, list[str]], restrictions["permissions"])
+                permissions["deny"].remove("Mcp(*:*)")
+                permissions["allow"].append("Mcp(client-tools:*)")
+                definitions = home / "client-tools.json"
+                definitions.write_text(
+                    json.dumps(
+                        [
+                            {
+                                "name": tool.name,
+                                "description": tool.description,
+                                "inputSchema": tool.parameters,
+                            }
+                            for tool in client_tools
+                        ]
+                    ),
+                    encoding="utf-8",
+                )
+                (config / "mcp.json").write_text(
+                    json.dumps(
+                        {
+                            "mcpServers": {
+                                "client-tools": {
+                                    "type": "stdio",
+                                    "command": "/usr/local/bin/python",
+                                    "args": [
+                                        str(Path(__file__).with_name("mcp_bridge.py")),
+                                        str(definitions),
+                                    ],
+                                }
+                            }
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+            (config / "cli-config.json").write_text(json.dumps(restrictions), encoding="utf-8")
             for relative in AUTH_PATHS:
                 saved = self._stored_auth(relative)
                 if saved.is_file():
@@ -185,6 +231,7 @@ class CursorCLI:
             except OSError:
                 raise CLIError(CursorErrorCode.UNAVAILABLE, 503) from None
             self.process = process
+            self.workspace = workspace
             try:
                 yield process
             finally:
@@ -193,6 +240,7 @@ class CursorCLI:
                     # Drain the pipes too. A full pipe can keep Process.wait() pending.
                     await process.communicate()
                 self.process = None
+                self.workspace = None
                 if save_auth and not self.logging_out:
                     self._save_auth(home)
 
@@ -337,33 +385,37 @@ class CursorCLI:
 
     async def run(self, payload: CursorRun) -> AsyncGenerator[str]:
         try:
+            if payload.web_search and payload.tools:
+                raise CLIError(CursorErrorCode.PROTOCOL, reason="incompatible_tool_modes")
             if payload.model not in await self.models(refresh=False):
                 raise CLIError(CursorErrorCode.MODEL_NOT_FOUND, 404)
             if self.lock.locked():
                 raise CLIError(CursorErrorCode.BUSY, 429)
+            tool_event: str | None = None
             async with (
                 self.lock,
                 asyncio.timeout(RUN_TIMEOUT),
-                self._command(
-                    "--print",
-                    # The workspace is a fresh, empty directory owned by this service.
-                    "--trust",
-                    "--mode",
-                    "ask",
-                    "--sandbox",
-                    "enabled",
-                    "--model",
-                    payload.model,
-                    "--output-format",
-                    "stream-json",
-                    "--stream-partial-output",
-                ) as process,
+                self._command(*self._run_arguments(payload), client_tools=payload.tools) as process,
             ):
-                async with aclosing(self._read_turn(process, payload)) as events:
+                if payload.web_search:
+                    assert self.workspace is not None
+                    turn = stream_web_search(
+                        process, self.workspace, self._conversation_prompt(payload)
+                    )
+                else:
+                    turn = self._read_turn(process, payload)
+                async with aclosing(turn) as events:
                     async for event in events:
+                        if json.loads(event).get("type") == "tool_call":
+                            tool_event = event
+                            break
                         yield event
             self.error = None
-        except (TimeoutError, ValueError, KeyError, TypeError, OSError, CLIError) as exc:
+            # A client may submit the tool result immediately after this event.
+            # Release the process and lock before sending it across the network.
+            if tool_event is not None:
+                yield tool_event
+        except (TimeoutError, ValueError, KeyError, TypeError, OSError, CLIError, ACPError) as exc:
             code = (
                 exc.code
                 if isinstance(exc, CLIError)
@@ -385,6 +437,39 @@ class CursorCLI:
             )
             yield CursorFailure(code=code).model_dump_json() + "\n"
 
+    @staticmethod
+    def _run_arguments(payload: CursorRun) -> list[str]:
+        common = ["--trust", "--mode", "ask", "--sandbox", "enabled", "--model", payload.model]
+        if payload.web_search:
+            return [*common, "acp"]
+        return [
+            "--print",
+            *common,
+            "--output-format",
+            "stream-json",
+            "--stream-partial-output",
+            *(["--approve-mcps"] if payload.tools else []),
+        ]
+
+    @staticmethod
+    def _conversation_prompt(payload: CursorRun) -> str:
+        history = json.dumps(
+            [message.model_dump(exclude_none=True) for message in payload.messages],
+            ensure_ascii=False,
+        )
+        return (
+            "Continue this conversation. Tool messages are results supplied by the client. "
+            "Use the client tools when appropriate; do not repeat calls whose results are present. "
+            + ("A tool call is required for this turn. " if payload.require_tool else "")
+            + (
+                "Web search is available, but fetching web pages and all other tools are unavailable. "
+                if payload.web_search
+                else ""
+            )
+            + "Return the next assistant message.\n"
+            + history
+        )
+
     async def _read_turn(
         self, process: asyncio.subprocess.Process, payload: CursorRun
     ) -> AsyncGenerator[str]:
@@ -392,14 +477,7 @@ class CursorCLI:
         assert stdin is not None and stdout is not None and stderr is not None
 
         async def send_prompt() -> None:
-            history = json.dumps(
-                [message.model_dump() for message in payload.messages], ensure_ascii=False
-            )
-            prompt = (
-                "Continue this conversation. Return only the next assistant message as text.\n"
-                f"{history}"
-            )
-            stdin.write(prompt.encode())
+            stdin.write(self._conversation_prompt(payload).encode())
             await stdin.drain()
             stdin.close()
 
@@ -430,6 +508,40 @@ class CursorCLI:
                         )
                     authenticated = True
                 if event_type in {"tool_call", "tool_use"}:
+                    if not authenticated:
+                        raise CLIError(
+                            CursorErrorCode.DISCONNECTED, 503, reason="missing_auth_event"
+                        )
+                    call = event.get("tool_call")
+                    if payload.tools and event_type == "tool_call" and isinstance(call, dict):
+                        discovery = call.get("getMcpToolsToolCall")
+                        if isinstance(discovery, dict):
+                            discovery_args = discovery.get("args")
+                            if (
+                                isinstance(discovery_args, dict)
+                                and discovery_args.get("server") == "client-tools"
+                            ):
+                                continue
+                        tool_event = call.get("mcpToolCall")
+                        if isinstance(tool_event, dict):
+                            if event.get("subtype") != "started":
+                                continue
+                            args = tool_event.get("args")
+                            if (
+                                isinstance(args, dict)
+                                and args.get("serverIdentifier") == "client-tools"
+                            ):
+                                name = args.get("toolName")
+                                arguments = args.get("args")
+                                if name in {tool.name for tool in payload.tools} and isinstance(
+                                    arguments, dict
+                                ):
+                                    yield CursorToolCall(
+                                        id=f"call_{uuid4().hex}",
+                                        name=name,
+                                        arguments=json.dumps(arguments, ensure_ascii=False),
+                                    ).model_dump_json() + "\n"
+                                    return
                     raise CLIError(CursorErrorCode.TOOL_UNAVAILABLE, 422, reason="tool_requested")
                 if (
                     authenticated
@@ -452,6 +564,8 @@ class CursorCLI:
             if not authenticated or result is None:
                 reason = "missing_auth_event" if not authenticated else "missing_success_result"
                 raise CLIError(CursorErrorCode.PROTOCOL, reason=reason, exit_code=exit_code)
+            if payload.require_tool:
+                raise CLIError(CursorErrorCode.PROTOCOL, reason="required_tool_not_called")
             if not streamed and result:
                 yield CursorDelta(text=result).model_dump_json() + "\n"
             yield CursorDone().model_dump_json() + "\n"
@@ -514,10 +628,7 @@ def create_app(cli: CursorCLI, secret: str) -> FastAPI:
 
     @app.post("/run")
     async def run(payload: CursorRun) -> StreamingResponse:
-        if (
-            sum(len(message.content.encode()) for message in payload.messages)
-            > MAX_CURSOR_HISTORY_BYTES
-        ):
+        if len(payload.model_dump_json().encode()) > MAX_CURSOR_HISTORY_BYTES:
             raise HTTPException(status_code=413, detail="Text history is too large")
         return RunResponse(cli.run(payload))
 

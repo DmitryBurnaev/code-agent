@@ -98,6 +98,11 @@ Billing controls both the balance API and the Selectel balance widget. Time Trac
 controls the tracker, entry/timer operations, and tracking widgets on the Dashboard.
 The basic Dashboard remains available to every active web user.
 
+**AI Chat** provides a browser conversation for users with LLM access. Its
+history is kept only in the open tab and sent with each request; reloading the
+page clears it. For Cursor subscriptions and OpenAI-compatible client-side
+function calling, see [Cursor client tools](docs/cursor-client-tools.md).
+
 `is_admin` is preserved as **Superuser (all permissions)**. An active superuser can
 access every feature regardless of the checkboxes. Clearing this flag makes the
 user's explicit permissions take effect. Inactive users and inactive API tokens

@@ -60,10 +60,13 @@ class Message(BaseModel):
         ...,
         description="The role of the message sender (e.g. 'user', 'assistant', 'system')",
     )
-    content: str = Field(
-        ...,
+    content: str | None = Field(
+        default=None,
         description="The content of the message",
     )
+    name: str | None = None
+    tool_call_id: str | None = None
+    tool_calls: list[dict[str, Any]] | None = None
 
 
 class ChatRequest(BaseModel):
@@ -78,6 +81,9 @@ class ChatRequest(BaseModel):
     frequency_penalty: float | None = None
     presence_penalty: float | None = None
     stop: list[str] | None = None
+    tools: list[dict[str, Any]] | None = None
+    tool_choice: str | dict[str, Any] | None = None
+    parallel_tool_calls: bool | None = None
 
     def get_extra_params(self) -> dict[str, Any]:
         """Get extra parameters for the request."""

@@ -30,7 +30,7 @@ RUN apt-get update \
     && mkdir -p /var/lib/cursor-agent
 
 COPY --from=cursor-cli /opt/cursor /opt/cursor
-COPY __init__.py app.py protocol.py ./agents/
+COPY __init__.py app.py protocol.py mcp_bridge.py acp.py ./agents/
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONPATH=/app
 RUN python -c 'from agents.app import app_factory; app_factory()' \
     && /opt/cursor/dist-package/cursor-agent --version

@@ -77,6 +77,7 @@ class DashboardTimeSummary(NamedTuple):
 
 NAVIGATION = (
     NavigationItem(title="Dashboard", path="/", slug="dashboard"),
+    NavigationItem(title="AI Chat", path="/ai-chat", slug="ai_chat", permission=Permission.LLM),
     NavigationItem(
         title="Time Tracker",
         path="/time-tracker",
@@ -402,6 +403,14 @@ async def time_tracker(request: Request, user: TrackerUser) -> HTMLResponse:
     )
 
 
+@chat_router.get("/ai-chat", response_class=HTMLResponse, response_model=None)
+async def ai_chat(request: Request, user: ChatUser) -> HTMLResponse:
+    """Render the model test chat for users with LLM access."""
+    return render_template(
+        request, "ai_chat.html", title="AI Chat", current="ai_chat", current_user=user
+    )
+
+
 @chat_router.get("/dashboard/chat/models")
 async def dashboard_chat_models(
     user: ChatUser, settings: SettingsDep, response: Response
@@ -413,21 +422,40 @@ async def dashboard_chat_models(
 
 @chat_router.post("/dashboard/chat/completions", response_model=None)
 async def dashboard_chat_completion(
-    request: Request, body: ChatRequest, user: ChatUser, settings: SettingsDep
+    request: Request,
+    body: ChatRequest,
+    user: ChatUser,
+    settings: SettingsDep,
+    web_search: bool = False,
 ) -> Response:
-    """Stream a single test message without persisting or forwarding chat history."""
+    """Stream a conversation without persisting it on the server."""
     if (
         not body.stream
-        or len(body.messages) != 1
-        or body.messages[0].role != "user"
-        or not body.messages[0].content.strip()
-        or len(body.messages[0].content) > 32000
+        or not body.messages
+        or body.messages[-1].role != "user"
+        or any(
+            message.role not in {"user", "assistant"}
+            or not message.content
+            or not message.content.strip()
+            or message.tool_calls is not None
+            or message.tool_call_id is not None
+            or message.name is not None
+            for message in body.messages
+        )
+        or any(len(message.content or "") > 32000 for message in body.messages)
     ):
         raise HTTPException(
-            status_code=400, detail="Send one nonempty user message with streaming enabled."
+            status_code=400,
+            detail="Send a conversation ending with a nonempty user message and streaming enabled.",
         )
     data = ProxyRequestData(
-        method="POST", headers={}, query_params={}, body=body, user=user, request=request
+        method="POST",
+        headers={},
+        query_params={},
+        body=body,
+        user=user,
+        request=request,
+        web_search=web_search,
     )
     async with ProxyService(settings) as service:
         response = await service.handle_request(data, ProxyEndpoint.CHAT_COMPLETION)

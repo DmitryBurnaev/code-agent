@@ -6,6 +6,8 @@
     const send = document.getElementById("chat-send");
     const messages = document.getElementById("chat-messages");
     const status = document.getElementById("chat-status");
+    const webSearch = document.getElementById("chat-web-search");
+    let history = [];
 
     function setStatus(message, isError = false) {
         status.textContent = message;
@@ -92,16 +94,17 @@
         event.preventDefault();
         const text = prompt.value.trim();
         if (!text || !model.value) return;
+        const nextHistory = [...history, {role: "user", content: text}];
         addMessage(text, "user");
         const output = addMessage("", "assistant");
         prompt.value = "";
         send.disabled = model.disabled = prompt.disabled = true;
         setStatus("Waiting for response…");
         try {
-            const response = await fetch("/dashboard/chat/completions", {
+            const response = await fetch(`/dashboard/chat/completions?web_search=${webSearch.checked}`, {
                 method: "POST",
                 headers: {"Content-Type": "application/json"},
-                body: JSON.stringify({model: model.value, messages: [{role: "user", content: text}], stream: true}),
+                body: JSON.stringify({model: model.value, messages: nextHistory, stream: true}),
                 cache: "no-store",
             });
             if (!response.ok || response.redirected || !response.body) {
@@ -114,6 +117,7 @@
             setStatus("Streaming…");
             await readStream(response, output);
             if (!output.textContent) output.textContent = "[Empty response]";
+            else history = [...nextHistory, {role: "assistant", content: output.textContent}];
             setStatus("");
         } catch (error) {
             if (!output.textContent) output.remove();

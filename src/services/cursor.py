@@ -5,7 +5,7 @@ from collections.abc import AsyncGenerator, Awaitable, Sequence
 import json
 import logging
 import time
-from typing import TYPE_CHECKING, Annotated, TypeVar
+from typing import TYPE_CHECKING, Annotated, Any, TypeVar
 from uuid import uuid4
 
 import httpx
@@ -26,6 +26,8 @@ from agents.protocol import (
     CursorModels,
     CursorRun,
     CursorStatus,
+    CursorTool,
+    CursorToolCall,
     is_cursor_login_url,
 )
 
@@ -34,8 +36,10 @@ if TYPE_CHECKING:
     from src.settings import AppSettings
 
 logger = logging.getLogger(__name__)
-EVENT: TypeAdapter[CursorDelta | CursorDone | CursorFailure] = TypeAdapter(
-    Annotated[CursorDelta | CursorDone | CursorFailure, Field(discriminator="type")]
+EVENT: TypeAdapter[CursorDelta | CursorDone | CursorToolCall | CursorFailure] = TypeAdapter(
+    Annotated[
+        CursorDelta | CursorDone | CursorToolCall | CursorFailure, Field(discriminator="type")
+    ]
 )
 ModelT = TypeVar("ModelT", bound=BaseModel)
 ResultT = TypeVar("ResultT")
@@ -149,7 +153,9 @@ class CursorClient:
         catalog = await self._json("GET", path, CursorModels)
         return catalog.models
 
-    async def run(self, request: CursorRun) -> AsyncGenerator[CursorDelta | CursorDone]:
+    async def run(
+        self, request: CursorRun
+    ) -> AsyncGenerator[CursorDelta | CursorDone | CursorToolCall]:
         try:
             async with self._http() as http:
                 async with http.stream("POST", "/run", json=request.model_dump()) as response:
@@ -161,7 +167,7 @@ class CursorClient:
                         if isinstance(event, CursorFailure):
                             raise CursorError(event.code)
                         yield event
-                        if isinstance(event, CursorDone):
+                        if isinstance(event, (CursorDone, CursorToolCall)):
                             return
         except httpx.TimeoutException:
             raise CursorError(CursorErrorCode.TIMEOUT) from None
@@ -176,7 +182,7 @@ class CursorStreamResponse(StreamingResponse):
     def __init__(
         self,
         content: AsyncGenerator[str],
-        events: AsyncGenerator[CursorDelta | CursorDone],
+        events: AsyncGenerator[CursorDelta | CursorDone | CursorToolCall],
     ) -> None:
         super().__init__(
             content,
@@ -216,6 +222,55 @@ async def until_disconnect(operation: Awaitable[ResultT], request: Request | Non
         await asyncio.gather(work, disconnect, return_exceptions=True)
 
 
+def _client_tools(chat: "ChatRequest") -> tuple[list[CursorTool], bool]:
+    tools: list[CursorTool] = []
+    for item in chat.tools or []:
+        function = item.get("function")
+        if item.get("type") != "function" or not isinstance(function, dict):
+            raise ValueError("Invalid tool")
+        if function.get("strict") is True:
+            raise ValueError("Strict tool schemas are not supported")
+        parameters = function.get("parameters", {"type": "object", "properties": {}})
+        if not isinstance(parameters, dict) or parameters.get("type") != "object":
+            raise ValueError("Invalid tool schema")
+        name = function.get("name")
+        if not isinstance(name, str):
+            raise ValueError("Invalid tool name")
+        tools.append(
+            CursorTool(
+                name=name,
+                description=function.get("description") or "",
+                parameters=parameters,
+            )
+        )
+    if len({tool.name for tool in tools}) != len(tools):
+        raise ValueError("Duplicate tools")
+    choice = chat.tool_choice or "auto"
+    if choice == "none":
+        return [], False
+    if choice == "auto":
+        return tools, False
+    if choice == "required":
+        if not tools:
+            raise ValueError("A required tool must be provided")
+        return tools, True
+    if isinstance(choice, dict) and choice.get("type") == "function":
+        function = choice.get("function")
+        if isinstance(function, dict):
+            selected = [tool for tool in tools if tool.name == function.get("name")]
+            if selected:
+                return selected, True
+    raise ValueError("Unsupported tool choice")
+
+
+def _openai_tool_call(tool_call: CursorToolCall) -> dict[str, Any]:
+    return {
+        "id": tool_call.id,
+        "type": "function",
+        "function": {"name": tool_call.name, "arguments": tool_call.arguments},
+    }
+
+
 async def cursor_chat(
     client: CursorClient,
     chat: "ChatRequest",
@@ -223,30 +278,61 @@ async def cursor_chat(
     allowed_models: Sequence[str],
     request: Request | None,
     user_id: int | None,
+    *,
+    web_search: bool = False,
 ) -> Response:
     if model_id not in allowed_models:
         return CursorError(CursorErrorCode.MODEL_NOT_FOUND).response()
-    fields = set(await request.json()) if request is not None else chat.model_fields_set
-    unsupported = fields - {"model", "messages", "stream"}
+    raw = await request.json() if request is not None else chat.model_dump(exclude_unset=True)
+    supported = {
+        "model",
+        "messages",
+        "stream",
+        "tools",
+        "tool_choice",
+        "parallel_tool_calls",
+    }
+    unsupported = {key for key, value in raw.items() if key not in supported and value is not None}
     if unsupported:
         return cursor_error_response(
             400,
             "unsupported_parameters",
             f"Unsupported parameters: {', '.join(sorted(unsupported))}",
         )
-    if sum(len(message.content.encode()) for message in chat.messages) > MAX_CURSOR_HISTORY_BYTES:
+    if any(
+        message.role not in {"system", "developer", "user", "assistant", "tool"}
+        or (message.content is None and not (message.role == "assistant" and message.tool_calls))
+        or (message.role == "tool" and not message.tool_call_id)
+        or (message.tool_calls is not None and message.role != "assistant")
+        or (message.tool_call_id is not None and message.role != "tool")
+        for message in chat.messages
+    ):
+        return cursor_error_response(
+            400, "invalid_messages", "Send valid text and tool-result messages."
+        )
+    if (
+        len(json.dumps(chat.model_dump(exclude_unset=True), ensure_ascii=False).encode())
+        > MAX_CURSOR_HISTORY_BYTES
+    ):
         return cursor_error_response(413, "history_too_large", "The text history is too large.")
     try:
+        tools, require_tool = _client_tools(chat)
         payload = CursorRun(
             model=model_id,
             messages=[
-                CursorMessage.model_validate(message.model_dump()) for message in chat.messages
+                CursorMessage.model_validate(message.model_dump(exclude_unset=True))
+                for message in chat.messages
             ],
+            tools=tools,
+            require_tool=require_tool,
+            web_search=web_search,
         )
     except ValidationError:
         return cursor_error_response(
-            400, "invalid_messages", "Send a nonempty list of text messages."
+            400, "invalid_request", "Invalid messages, client tools, or tool choice."
         )
+    except ValueError as exc:
+        return cursor_error_response(400, "invalid_request", str(exc))
 
     async def start() -> bool:
         return model_id in await client.models()
@@ -270,10 +356,13 @@ async def cursor_chat(
                 raise
             return CursorStreamResponse(cursor_sse(first, events, completion, user_id), events)
         try:
-            text = await until_disconnect(_collect_text(events), request)
+            text, tool_call = await until_disconnect(_collect_response(events), request)
         finally:
             with CancelScope(shield=True):
                 await events.aclose()
+        message: dict[str, Any] = {"role": "assistant", "content": text or None}
+        if tool_call is not None:
+            message["tool_calls"] = [_openai_tool_call(tool_call)]
         return JSONResponse(
             completion
             | {
@@ -281,8 +370,8 @@ async def cursor_chat(
                 "choices": [
                     {
                         "index": 0,
-                        "message": {"role": "assistant", "content": text},
-                        "finish_reason": "stop",
+                        "message": message,
+                        "finish_reason": "tool_calls" if tool_call is not None else "stop",
                     }
                 ],
             }
@@ -292,17 +381,26 @@ async def cursor_chat(
         return exc.response()
 
 
-async def _collect_text(events: AsyncGenerator[CursorDelta | CursorDone]) -> str:
-    return "".join([event.text async for event in events if isinstance(event, CursorDelta)])
+async def _collect_response(
+    events: AsyncGenerator[CursorDelta | CursorDone | CursorToolCall],
+) -> tuple[str, CursorToolCall | None]:
+    chunks: list[str] = []
+    tool_call = None
+    async for event in events:
+        if isinstance(event, CursorDelta):
+            chunks.append(event.text)
+        elif isinstance(event, CursorToolCall):
+            tool_call = event
+    return "".join(chunks), tool_call
 
 
 async def cursor_sse(
-    first: CursorDelta | CursorDone,
-    events: AsyncGenerator[CursorDelta | CursorDone],
+    first: CursorDelta | CursorDone | CursorToolCall,
+    events: AsyncGenerator[CursorDelta | CursorDone | CursorToolCall],
     completion: dict[str, str | int],
     user_id: int | None,
 ) -> AsyncGenerator[str]:
-    def chunk(delta: dict[str, str], finish: str | None = None) -> str:
+    def chunk(delta: dict[str, Any], finish: str | None = None) -> str:
         value = completion | {
             "object": "chat.completion.chunk",
             "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
@@ -320,5 +418,9 @@ async def cursor_sse(
         body = json.dumps({"error": {"code": exc.code, "message": exc.message, "type": exc.code}})
         yield f"data: {body}\n\n"
         return
-    yield chunk({}, "stop")
+    if isinstance(event, CursorToolCall):
+        yield chunk({"tool_calls": [_openai_tool_call(event) | {"index": 0}]})
+        yield chunk({}, "tool_calls")
+    else:
+        yield chunk({}, "stop")
     yield "data: [DONE]\n\n"

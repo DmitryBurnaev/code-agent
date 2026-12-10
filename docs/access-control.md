@@ -31,7 +31,7 @@ catalog is `src/modules/auth/permissions.py`.
 | --- | --- | --- |
 | `ADMIN_PANEL` | `can_access_admin` | Admin login, user/permission management and existing administrative configuration |
 | `SYSTEM_API` | `can_access_system_api` | System health and information API |
-| `LLM` | `can_use_llm` | Model listing, chat completions, streaming and cancellation through the proxy API, and the Dashboard model test chat |
+| `LLM` | `can_use_llm` | Model listing, chat completions, streaming and cancellation through the proxy API, and the AI Chat page |
 | `AI_SUBSCRIPTIONS` | `can_use_ai_subscriptions` | Models and chat through the shared Cursor subscription, in addition to `LLM` |
 | `TIME_TRACKING` | `can_use_time_tracking` | Tracker pages, timer/entry operations and Dashboard tracking widgets |
 | `BILLING` | `can_access_billing` | Balance API and Dashboard balance widget |
@@ -93,9 +93,19 @@ vendors, the proxy also checks `AI_SUBSCRIPTIONS` before fetching the catalog or
 starting a completion. Removing the grant hides subscription models and causes
 direct requests to return 403 on the next request, including with existing tokens.
 The Cursor connection and model allowlist are administered under `ADMIN_PANEL`.
-The Dashboard test chat uses the current web session and the same LLM and
-subscription checks. Each request contains one user message; the application
-does not persist the conversation.
+The AI Chat page uses the current web session and the same LLM and
+subscription checks. Conversation history lives only in the open browser tab
+and is sent with each request; the application does not persist it.
+Client-defined function tools use those same checks. For Cursor subscriptions,
+the agents service advertises only the current request's tool schemas through an
+isolated MCP bridge; it returns the selected function to the client without
+executing it. Other Cursor tools remain denied. Tool definitions, arguments and
+results are request data and must not be written to logs.
+The AI Chat web-search toggle is an operation within the existing LLM feature;
+it also requires the AI subscriptions permission for Cursor subscription
+models. The Cursor ACP adapter approves only identified web-search requests and
+rejects other permission prompts. Shell, file access, page fetching and MCP
+operations are not enabled by this toggle.
 
 Imports stay in the module's top import section. `src/application.py` holds the
 shared application type, and the web package does not eagerly import its views;

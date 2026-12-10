@@ -123,7 +123,12 @@ class UpstreamHandler(BaseHTTPRequestHandler):
             content = b'{"state":"logged_in"}'
         else:
             assert path == "/cursor/run" and payload["model"] == "cursor-fixture"
-            content = b'{"type":"delta","text":"cursor e2e"}\n{"type":"done"}\n'
+            if payload["messages"][-1].get("content") == "ask-tool":
+                content = (
+                    b'{"type":"tool_call","id":"call_e2e","name":"weather","arguments":"{}"}\n'
+                )
+            else:
+                content = b'{"type":"delta","text":"cursor e2e"}\n{"type":"done"}\n'
             content_type = "application/x-ndjson"
         self.send_response(200)
         self.send_header("Content-Type", content_type)
@@ -636,3 +641,56 @@ def test_shared_cursor_catalog_and_revocation(harness: Harness) -> None:
         assert denied.status_code == 403 and len(UpstreamHandler.calls) == calls
         catalog = harness.client.get("/api/ai-proxy/models", headers=headers).json()["data"]
         assert model not in {entry["id"] for entry in catalog}
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_cursor_client_function_round_trip(harness: Harness, stream: bool) -> None:
+    harness.admin_post(
+        "/cadm/vendor/cursor-subscription", {"action": "save", "models": "cursor-fixture"}, 303
+    )
+    member = harness.create_account(
+        f"cursor_tool_{stream}", ("can_use_llm", "can_use_ai_subscriptions")
+    )
+    headers = {"Authorization": "Bearer " + member.token}
+    endpoint = "/api/ai-proxy/chat/completions"
+    messages = [{"role": "user", "content": "ask-tool"}]
+    tools = [
+        {"type": "function", "function": {"name": "weather", "parameters": {"type": "object"}}}
+    ]
+    request = {
+        "model": "cursor:cursor-fixture",
+        "messages": messages,
+        "tools": tools,
+        "stream": stream,
+    }
+    response = harness.client.post(endpoint, headers=headers, json=request)
+    assert response.status_code == 200
+    if stream:
+        frames = [
+            json.loads(line[6:])
+            for line in response.text.splitlines()
+            if line.startswith("data: {")
+        ]
+        call = next(
+            frame["choices"][0]["delta"]["tool_calls"][0]
+            for frame in frames
+            if frame["choices"][0]["delta"].get("tool_calls")
+        )
+        call.pop("index")
+        assert frames[-1]["choices"][0]["finish_reason"] == "tool_calls"
+    else:
+        choice = response.json()["choices"][0]
+        assert choice["finish_reason"] == "tool_calls"
+        call = choice["message"]["tool_calls"][0]
+    assert call["id"] == "call_e2e" and call["function"]["name"] == "weather"
+    continuation = request | {
+        "stream": False,
+        "messages": [
+            *messages,
+            {"role": "assistant", "content": None, "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": call["id"], "content": "sunny"},
+        ],
+    }
+    answer = harness.client.post(endpoint, headers=headers, json=continuation)
+    assert answer.status_code == 200
+    assert answer.json()["choices"][0]["message"]["content"] == "cursor e2e"

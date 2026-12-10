@@ -136,9 +136,11 @@ usage and billing. See [Cursor Terms](https://cursor.com/terms-of-service) and
    Allow Auto only if you want Cursor to choose the underlying model.
 4. In **Users**, grant **LLM** and **AI subscriptions** to each user who should
    use the plan. The API catalog then includes authorized `cursor:<model-id>`
-   entries. Pass an exact ID in each chat request and send text messages. For
-   the bundled client, add `--subscription` to omit sampling and token-limit
-   parameters. OpenAI vendor requests use an API key.
+   entries. Pass an exact ID in each chat request. The proxy also supports
+   client-executed function calls through `tools`; see
+   [Cursor client tools](docs/cursor-client-tools.md) for the request format and
+   current limitations. For the bundled client, add `--subscription` to omit
+   sampling and token-limit parameters. OpenAI vendor requests use an API key.
 
 Disconnect from the same admin page to clear the Cursor login. Remove the
 `agents` profile and stop that service to disable the integration. A database

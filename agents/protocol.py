@@ -3,6 +3,7 @@
 import re
 from enum import StrEnum
 from typing import Literal
+from typing import Any
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field
@@ -39,13 +40,25 @@ class CursorModels(BaseModel):
 
 
 class CursorMessage(BaseModel):
-    role: Literal["system", "developer", "user", "assistant"]
-    content: str
+    role: Literal["system", "developer", "user", "assistant", "tool"]
+    content: str | None = None
+    tool_call_id: str | None = None
+    tool_calls: list[dict[str, Any]] | None = None
+    name: str | None = None
+
+
+class CursorTool(BaseModel):
+    name: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    description: str = ""
+    parameters: dict[str, Any]
 
 
 class CursorRun(BaseModel):
     model: str = Field(pattern=rf"^{MODEL_ID.pattern}$")
     messages: list[CursorMessage] = Field(min_length=1)
+    tools: list[CursorTool] = Field(default_factory=list, max_length=32)
+    require_tool: bool = False
+    web_search: bool = False
 
 
 class CursorDelta(BaseModel):
@@ -55,6 +68,13 @@ class CursorDelta(BaseModel):
 
 class CursorDone(BaseModel):
     type: Literal["done"] = "done"
+
+
+class CursorToolCall(BaseModel):
+    type: Literal["tool_call"] = "tool_call"
+    id: str
+    name: str
+    arguments: str
 
 
 class CursorFailure(BaseModel):

@@ -170,6 +170,7 @@ button { cursor: pointer; }
 .dashboard-chat-message.is-assistant { justify-self: start; }
 .dashboard-chat-status { min-height: 1.2em; margin: .5rem 0; color: #94a3b8; font-size: .75rem; }
 .dashboard-chat-status.is-error { color: #fca5a5; }
+.chat-search-option { display: flex; align-items: center; gap: .45rem; margin: .5rem 0 .75rem; color: #cbd5e1; font-size: .8rem; }
 .dashboard-chat-form { display: flex; align-items: stretch; gap: .5rem; }
 .dashboard-chat-form select, .dashboard-chat-form textarea { min-width: 0; border: 1px solid #475569; border-radius: .5rem; background: #0f172a; padding: .7rem; color: #f8fafc; font: inherit; font-size: .85rem; }
 .dashboard-chat-form select { width: min(15rem, 35%); }

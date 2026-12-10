@@ -49,6 +49,20 @@ def upstream(monkeypatch: pytest.MonkeyPatch) -> list[httpx.Request]:
             return httpx.Response(200, json={"url": "https://cursor.com/login?challenge=fixture"})
         if request.url.path == "/run":
             payload = json.loads(request.content)
+            if payload["messages"][-1]["content"] == "client tool":
+                return httpx.Response(
+                    200,
+                    text=json.dumps(
+                        {
+                            "type": "tool_call",
+                            "id": "call_fixture",
+                            "name": "weather",
+                            "arguments": '{"city":"Paris"}',
+                        }
+                    )
+                    + "\n",
+                    headers={"content-type": "application/x-ndjson"},
+                )
             terminal = (
                 '{"type":"error","code":"subscription_usage_limit"}'
                 if payload["messages"][-1]["content"] == "quota"
@@ -134,6 +148,132 @@ def test_catalog_and_chat_recheck_every_token(
         assert public_client.post(f"{API_PATH}/chat/completions", json=CHAT).status_code == 401
 
 
+@pytest.mark.parametrize("stream", [False, True])
+def test_client_tool_call_and_result_round_trip(
+    public_client: TestClient,
+    cursor_vendor: Vendor,
+    upstream: list[httpx.Request],
+    accounts: list[tuple[User, Token, GeneratedToken]],
+    stream: bool,
+) -> None:
+    user, _, credentials = accounts[0]
+    user.can_use_ai_subscriptions = True
+    public_client.headers["Authorization"] = f"Bearer {credentials.value}"
+    tool = {
+        "type": "function",
+        "function": {
+            "name": "weather",
+            "parameters": {"type": "object", "properties": {"city": {"type": "string"}}},
+        },
+    }
+    messages = [{"role": "user", "content": "client tool"}]
+    request = {
+        "model": "cursor:fixture",
+        "stream": stream,
+        "messages": messages,
+        "tools": [tool],
+        "tool_choice": "auto",
+    }
+    response = public_client.post(f"{API_PATH}/chat/completions", json=request)
+    assert response.status_code == 200
+    if stream:
+        frames = [
+            json.loads(line[6:])
+            for line in response.text.splitlines()
+            if line.startswith("data: {")
+        ]
+        call = next(
+            frame["choices"][0]["delta"]["tool_calls"][0]
+            for frame in frames
+            if frame["choices"][0]["delta"].get("tool_calls")
+        )
+        assert call.pop("index") == 0
+        assert frames[-1]["choices"][0]["finish_reason"] == "tool_calls"
+        assert "data: [DONE]" in response.text
+    else:
+        choice = response.json()["choices"][0]
+        assert choice["finish_reason"] == "tool_calls"
+        call = choice["message"]["tool_calls"][0]
+    assert call == {
+        "id": "call_fixture",
+        "type": "function",
+        "function": {"name": "weather", "arguments": '{"city":"Paris"}'},
+    }
+    followup = request | {
+        "stream": False,
+        "messages": [
+            *messages,
+            {"role": "assistant", "content": None, "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": "call_fixture", "content": "sunny"},
+        ],
+    }
+    answer = public_client.post(f"{API_PATH}/chat/completions", json=followup)
+    assert answer.status_code == 200
+    assert answer.json()["choices"][0]["message"]["content"] == "hello"
+    sent = json.loads([item for item in upstream if item.url.path == "/run"][-1].content)
+    assert sent["messages"][-1]["tool_call_id"] == "call_fixture"
+
+
+@pytest.mark.parametrize("choice", ["none", "auto", "required", "named"])
+def test_client_tool_choice_controls_exposed_tools(
+    public_client: TestClient,
+    cursor_vendor: Vendor,
+    upstream: list[httpx.Request],
+    accounts: list[tuple[User, Token, GeneratedToken]],
+    choice: str,
+) -> None:
+    user, _, credentials = accounts[0]
+    user.can_use_ai_subscriptions = True
+    public_client.headers["Authorization"] = f"Bearer {credentials.value}"
+    tools = [
+        {"type": "function", "function": {"name": name, "parameters": {"type": "object"}}}
+        for name in ("first", "second")
+    ]
+    selected: str | dict[str, object] = (
+        {"type": "function", "function": {"name": "second"}} if choice == "named" else choice
+    )
+    response = public_client.post(
+        f"{API_PATH}/chat/completions", json=CHAT | {"tools": tools, "tool_choice": selected}
+    )
+    assert response.status_code == 200
+    payload = json.loads(upstream[-1].content)
+    assert [tool["name"] for tool in payload["tools"]] == (
+        [] if choice == "none" else ["second"] if choice == "named" else ["first", "second"]
+    )
+    assert payload["require_tool"] is (choice in {"named", "required"})
+
+
+@pytest.mark.parametrize(
+    "tools,choice",
+    [
+        ([{"type": "function", "function": {"name": "invalid name"}}], "auto"),
+        ([{"type": "function", "function": {"name": "a", "strict": True}}], "auto"),
+        ([{"type": "function", "function": {"name": "a"}}] * 2, "auto"),
+        ([], "required"),
+        (
+            [{"type": "function", "function": {"name": "a"}}],
+            {"type": "function", "function": {"name": "missing"}},
+        ),
+    ],
+)
+def test_invalid_client_tools_are_rejected_before_upstream(
+    public_client: TestClient,
+    cursor_vendor: Vendor,
+    upstream: list[httpx.Request],
+    accounts: list[tuple[User, Token, GeneratedToken]],
+    tools: list[dict[str, object]],
+    choice: str | dict[str, object],
+) -> None:
+    user, _, credentials = accounts[0]
+    user.can_use_ai_subscriptions = True
+    public_client.headers["Authorization"] = f"Bearer {credentials.value}"
+    response = public_client.post(
+        f"{API_PATH}/chat/completions", json=CHAT | {"tools": tools, "tool_choice": choice}
+    )
+    assert response.status_code == 400
+    assert not upstream
+
+
 def test_chat_requires_enabled_available_model_and_text_parameters(
     public_client: TestClient,
     cursor_vendor: Vendor,
@@ -148,7 +288,12 @@ def test_chat_requires_enabled_available_model_and_text_parameters(
     assert not upstream
     assert public_client.post(endpoint, json=CHAT | {"model": "cursor:missing"}).status_code == 404
     assert [request.url.path for request in upstream] == ["/models"]
-    assert public_client.post(endpoint, json=CHAT | {"tools": []}).status_code == 400
+    assert (
+        public_client.post(endpoint, json=CHAT | {"tools": [{"type": "invalid"}]}).status_code
+        == 400
+    )
+    assert public_client.post(endpoint, json=CHAT | {"temperature": None}).status_code == 200
+    assert public_client.post(endpoint, json=CHAT | {"temperature": 0.3}).status_code == 400
     cursor_vendor.subscription_models = ["auto"]
     assert public_client.post(endpoint, json=CHAT | {"model": "cursor:fixture"}).status_code == 404
     # The explicit Auto ID passes through unchanged when the admin enables it.
