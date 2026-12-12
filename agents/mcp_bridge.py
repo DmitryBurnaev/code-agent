@@ -29,7 +29,7 @@ def main() -> None:
         elif method == "tools/call":
             # The parent returns Cursor's tool-call event to the client and stops
             # the process group. This server never runs the requested function.
-            time.sleep(120)
+            time.sleep(120)  # nosemgrep: arbitrary-sleep
             result = {
                 "content": [{"type": "text", "text": "Client execution required."}],
                 "isError": True,

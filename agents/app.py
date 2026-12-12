@@ -213,7 +213,9 @@ class CursorCLI:
                 "LANG": "C.UTF-8",
             }
             try:
-                process = await asyncio.create_subprocess_exec(
+                # The executable is configured by the service, never by the request;
+                # arguments are passed directly without a shell.
+                process = await asyncio.create_subprocess_exec(  # nosemgrep: dangerous-asyncio-create-exec-audit
                     str(self.executable),
                     *args,
                     cwd=workspace,
@@ -257,6 +259,7 @@ class CursorCLI:
             target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as file:
                 file.write(source.read_bytes())
+                file.flush()
                 temporary = Path(file.name)
             temporary.replace(target)
 
@@ -601,32 +604,33 @@ def create_app(cli: CursorCLI, secret: str) -> FastAPI:
         docs_url=None, redoc_url=None, openapi_url=None, dependencies=[Depends(check_secret)]
     )
 
-    @app.exception_handler(CLIError)
+    # FastAPI registers the following functions through these decorators.
+    @app.exception_handler(CLIError)  # nosemgrep: useless-inner-function
     async def handle_cli_error(_request: Request, exc: CLIError) -> JSONResponse:
         return JSONResponse(CursorFailure(code=exc.code).model_dump(), status_code=exc.status)
 
-    @app.get("/health")
+    @app.get("/health")  # nosemgrep: useless-inner-function
     async def health() -> JSONResponse:
         available = os.access(cli.executable, os.X_OK)
         return JSONResponse({"cli_available": available}, status_code=200 if available else 503)
 
-    @app.get("/auth/status")
+    @app.get("/auth/status")  # nosemgrep: useless-inner-function
     async def status() -> CursorStatus:
         return cli.status()
 
-    @app.post("/auth/login")
+    @app.post("/auth/login")  # nosemgrep: useless-inner-function
     async def login() -> CursorLogin:
         return CursorLogin(url=await cli.login())
 
-    @app.post("/auth/logout")
+    @app.post("/auth/logout")  # nosemgrep: useless-inner-function
     async def logout() -> CursorStatus:
         return await cli.logout()
 
-    @app.get("/models")
+    @app.get("/models")  # nosemgrep: useless-inner-function
     async def models(refresh: bool = False) -> CursorModels:
         return CursorModels(models=await cli.models(refresh))
 
-    @app.post("/run")
+    @app.post("/run")  # nosemgrep: useless-inner-function
     async def run(payload: CursorRun) -> StreamingResponse:
         if len(payload.model_dump_json().encode()) > MAX_CURSOR_HISTORY_BYTES:
             raise HTTPException(status_code=413, detail="Text history is too large")

@@ -7,7 +7,7 @@ COPY alembic.ini .
 COPY etc/docker-entrypoint .
 
 # copy source code
-FROM python:3.14-slim-trixie AS requirements-layer
+FROM python:3.14-alpine3.24 AS requirements-layer
 WORKDIR /usr/src
 ARG DEV_DEPS="false"
 ARG UV_VERSION=0.12.19
@@ -23,18 +23,23 @@ RUN pip install uv==${UV_VERSION} && \
     fi
 
 
-FROM python:3.14-slim-trixie AS base
+FROM python:3.14-alpine3.24 AS base
 ARG PIP_DEFAULT_TIMEOUT=300
 ARG PIP_VERSION=26.3
 WORKDIR /app
 
 COPY --from=requirements-layer /usr/src/requirements.txt .
 
-RUN pip install --upgrade pip==${PIP_VERSION} && \
-    pip install --timeout "${PIP_DEFAULT_TIMEOUT}" --no-cache-dir --require-hashes -r requirements.txt
+RUN apk add --no-cache --upgrade \
+      'busybox>=1.37.0-r32' 'busybox-binsh>=1.37.0-r32' 'ssl_client>=1.37.0-r32' \
+      'libcrypto3>=3.5.10-r0' 'libssl3>=3.5.10-r0' 'zlib>=1.4-r0' && \
+    pip install --upgrade pip==${PIP_VERSION} && \
+    apk add --no-cache --virtual .build-dependencies gcc musl-dev && \
+    pip install --timeout "${PIP_DEFAULT_TIMEOUT}" --no-cache-dir --require-hashes -r requirements.txt && \
+    apk del --no-network .build-dependencies
 
-RUN groupadd --gid 1007 code-agent && \
-    useradd --uid 1007 --gid 1007 --no-create-home code-agent
+RUN addgroup -S code-agent -g 1007 && \
+    adduser -S -G code-agent -u 1007 -H code-agent
 
 USER code-agent
 
@@ -58,6 +63,6 @@ ENTRYPOINT ["/bin/sh", "/app/docker-entrypoint"]
 FROM base AS tests
 
 COPY pyproject.toml .
-COPY agents/app.py ./agents/
+COPY agents/app.py agents/acp.py agents/mcp_bridge.py ./agents/
 
 ENTRYPOINT ["/bin/sh", "/app/docker-entrypoint"]

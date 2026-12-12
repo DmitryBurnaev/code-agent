@@ -12,7 +12,8 @@
 Released images support both `linux/amd64` and `linux/arm64`. Docker selects the
 matching image automatically when pulling a release from GHCR, so deployment on
 an ARM64 server uses the same `DOCKER_IMAGE` value as an AMD64 server.
-The app and Cursor agents run on Python 3.14 and Debian 13 (Trixie).
+Both services run on Python 3.14. The app uses Alpine 3.24; Cursor agents use
+Debian 13 (Trixie).
 
 ## Service Installation
 
@@ -125,9 +126,8 @@ usage and billing. See [Cursor Terms](https://cursor.com/terms-of-service) and
    namespace and mount syscalls needed by the sandbox. The extra rules permit
    nested user namespaces and increase the kernel attack surface. Keep this
    pinned profile updated alongside Docker's upstream security profile, and
-   ensure the host permits unprivileged user namespaces. This configuration was
-   verified on Docker Desktop ARM64; host security policies can still prevent
-   nested sandboxes. The upstream profile is licensed under Apache 2.0; its
+   ensure the host permits unprivileged user namespaces. Host security policies
+   can still prevent nested sandboxes. The upstream profile is licensed under Apache 2.0; its
    license is included as `agents/MOBY-PROFILES-LICENSE` in the source checkout.
 3. Open **AI Vendors → Cursor subscription**, click **Connect Cursor**, and
    complete the browser login. Select the models to offer and click **Enable

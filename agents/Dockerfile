@@ -34,4 +34,6 @@ COPY __init__.py app.py protocol.py mcp_bridge.py acp.py ./agents/
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONPATH=/app
 RUN python -c 'from agents.app import app_factory; app_factory()' \
     && /opt/cursor/dist-package/cursor-agent --version
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+    CMD python -c "import http.client, os; c = http.client.HTTPConnection('127.0.0.1', 8080, timeout=3); c.request('GET', '/health', headers={'Authorization': 'Bearer ' + os.environ.get('CURSOR_AGENTS_SECRET', '')}); raise SystemExit(0 if c.getresponse().status == 200 else 1)"
 CMD ["uvicorn", "agents.app:app_factory", "--factory", "--host", "0.0.0.0", "--port", "8080", "--no-access-log"]
