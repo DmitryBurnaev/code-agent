@@ -260,7 +260,8 @@ class TestPasswordHasherEdgeCases:
             with pytest.raises(ValueError) as exc:
                 get_random_hash(size=size)
 
-            assert "digest_size must be between 1 and 64 bytes" in exc.value.args[0]
+            assert "digest_size" in exc.value.args[0]
+            assert "must be between 1 and 64 bytes" in exc.value.args[0]
 
         else:
             hash_result = get_random_hash(size=size)

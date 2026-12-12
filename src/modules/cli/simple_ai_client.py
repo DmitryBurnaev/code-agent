@@ -1,7 +1,7 @@
 """
 CLI for interacting with AI models (DeepSeek/OpenAI compatible API)
 
-Requires the DEEPSEEK_API_TOKEN environment variable or --token argument for authorization.
+Configure the endpoint and token with CLI_AI_VENDOR_URL and CLI_AI_API_TOKEN.
 """
 
 import argparse
@@ -31,32 +31,39 @@ def call_ai_model(
     stream: bool = False,
     prompt: str = "Hello!",
     token: str = "",
+    subscription: bool = False,
+    messages: Optional[list[dict[str, str]]] = None,
 ) -> Optional[httpx.Response | ContextManager[httpx.Response]]:
     """
     Sends a request to the AI model. In stream mode, returns a context manager for httpx.Response.
     """
     if not token:
-        print("[error] Authorization token is not set (use --token or env 'AI_API_TOKEN')")
+        print("[error] Authorization token is not set (use --token or env 'CLI_AI_API_TOKEN')")
         sys.exit(1)
 
     url = vendor_url.removesuffix("/") + "/chat/completions"
     print(f"Sending request to {url}")
     headers = {"Authorization": f"Bearer {token}"}
     data = {
-        "max_tokens": MAX_TOKENS,
-        "messages": [
-            {"content": "You are a helpful assistant. Make response in russian", "role": "system"},
-            {"content": prompt, "role": "user"},
-        ],
+        "messages": (
+            messages
+            if messages is not None
+            else [
+                {
+                    "content": "You are a helpful assistant. Make response in russian",
+                    "role": "system",
+                },
+                {"content": prompt, "role": "user"},
+            ]
+        ),
         "model": model_name,
         "stream": stream,
-        "temperature": TEMPERATURE,
     }
+    if not subscription:
+        data.update(max_tokens=MAX_TOKENS, temperature=TEMPERATURE)
     try:
         if stream:
-            client = httpx.Client(timeout=TIMEOUT)
-            # Return context manager for streaming
-            return client.stream("POST", url, headers=headers, json=data)
+            return httpx.stream("POST", url, headers=headers, json=data, timeout=TIMEOUT)
 
         else:
             response = httpx.post(url, headers=headers, json=data, timeout=TIMEOUT)
@@ -175,13 +182,23 @@ def main() -> None:
         description="CLI for interacting with AI models (DeepSeek/OpenAI compatible API)"
     )
     parser.add_argument("--vendor", help="AI vendor (deepseek, ...)")
-    parser.add_argument("--vendor-url", help="AI vendor URL (https://api.deepseek.com/v1, ...)")
-    parser.add_argument("--model", default="deepseek-chat", help="Model name (e.g. deepseek-chat)")
+    parser.add_argument(
+        "--vendor-url",
+        default=os.environ.get("CLI_AI_VENDOR_URL"),
+        help="API base URL (or CLI_AI_VENDOR_URL)",
+    )
+    parser.add_argument(
+        "--model",
+        default=os.environ.get("CLI_AI_MODEL", DEFAULT_MODEL),
+        help="Model name (or CLI_AI_MODEL)",
+    )
     parser.add_argument(
         "--token", default=None, help="Authorization token (or environment variable)"
     )
     parser.add_argument("--stream", action="store_true", help="Stream mode")
-    parser.add_argument("--prompt", default="Hello!", help="Prompt text")
+    parser.add_argument("--subscription", action="store_true", help="Send a text-only request")
+    parser.add_argument("--interactive", action="store_true", help="Chat until /exit or EOF")
+    parser.add_argument("--prompt", default=None, help="Prompt text")
     args = parser.parse_args()
 
     token = args.token or os.environ.get("CLI_AI_API_TOKEN", "")
@@ -199,26 +216,48 @@ def main() -> None:
 
     model_name = args.model or DEFAULT_MODEL
 
-    response = call_ai_model(
-        vendor_url=vendor_url,
-        model_name=model_name,
-        stream=args.stream,
-        prompt=args.prompt,
-        token=token,
-    )
-    if not response:
-        print("[no response from AI model]")
-        sys.exit(1)
-
-    try:
-        if isinstance(response, httpx.Response):
-            process_full_response(response)
-        else:
-            process_stream_response(response)
-
-    except Exception as exc:
-        print(f"[processing error]: {exc}")
-        sys.exit(1)
+    history: list[dict[str, str]] = []
+    prompt = args.prompt
+    while True:
+        if prompt is None:
+            if not args.interactive:
+                prompt = "Hello!"
+            else:
+                try:
+                    prompt = input("You: ").strip()
+                except EOFError:
+                    print()
+                    break
+                if prompt in {"/exit", "/quit"}:
+                    break
+                if not prompt:
+                    prompt = None
+                    continue
+        messages = [*history, {"role": "user", "content": prompt}]
+        try:
+            response = call_ai_model(
+                vendor_url=vendor_url,
+                model_name=model_name,
+                stream=args.stream,
+                prompt=prompt,
+                token=token,
+                subscription=args.subscription or model_name.startswith("cursor:"),
+                messages=messages,
+            )
+            if response is None:
+                raise ValueError("No response from AI model")
+            answer = (
+                process_full_response(response)
+                if isinstance(response, httpx.Response)
+                else process_stream_response(response)
+            )
+        except Exception as exc:
+            print(f"[processing error]: {exc}")
+            sys.exit(1)
+        if not args.interactive:
+            break
+        history = [*messages, {"role": "assistant", "content": answer}]
+        prompt = None
 
 
 if __name__ == "__main__":

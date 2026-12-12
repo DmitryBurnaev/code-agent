@@ -1,0 +1,8 @@
+*
+!Dockerfile
+!__init__.py
+!app.py
+!acp.py
+!protocol.py
+!mcp_bridge.py
+!requirements.txt

@@ -112,5 +112,5 @@ class VendorKeyEncryption:
             # Check if it has the expected structure: nonce + ciphertext + tag
             return len(decoded) >= self.NONCE_SIZE + self.TAG_SIZE
 
-        except (ValueError, TypeError):
+        except ValueError, TypeError:
             return False
