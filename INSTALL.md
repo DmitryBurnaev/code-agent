@@ -120,6 +120,13 @@ usage and billing. See [Cursor Terms](https://cursor.com/terms-of-service) and
    agents image from `agents/Dockerfile`.
    The Compose app reaches `http://agents:8080` on the private Compose network. The
    `cursor-auth` volume stores Cursor login state.
+   The HTTP process runs as `cursor-http` (UID 1009) without Linux capabilities.
+   A separate process uses the container's restricted capabilities to manage
+   the login volume and run Cursor CLI as UID 1008. It listens only on a Unix
+   socket and accepts connections from UID 1009. The shared HTTP secret is
+   available to the HTTP process and Docker's configured health check. The
+   runner and CLI do not inherit it, and the HTTP process cannot read the
+   persistent login volume. Existing root-owned login volumes are reused.
    The agents service uses `bubblewrap` and `cursor-seccomp.json` for its nested
    Cursor sandbox. The profile is based on Docker's default profile at Moby
    revision `a0fa70805f742f7da15b367770d802ea2a86c68b`; it adds only the
@@ -129,6 +136,27 @@ usage and billing. See [Cursor Terms](https://cursor.com/terms-of-service) and
    ensure the host permits unprivileged user namespaces. Host security policies
    can still prevent nested sandboxes. The upstream profile is licensed under Apache 2.0; its
    license is included as `agents/MOBY-PROFILES-LICENSE` in the source checkout.
+   To verify UID separation and the Cursor sandbox before switching the running
+   service, run the following from the repository root on the target Docker host.
+   This uses an isolated image tag, a temporary login directory, and a synthetic
+   secret. It makes no Cursor network requests.
+
+   ```bash
+   docker build -t code-agent-agents:uid-isolation agents
+   docker run --rm --init --network none --read-only \
+     --cap-drop ALL --cap-add CHOWN --cap-add KILL --cap-add SETGID \
+     --cap-add SETUID --cap-add DAC_OVERRIDE \
+     --security-opt no-new-privileges:true --security-opt seccomp=./agents/cursor-seccomp.json \
+     --tmpfs /tmp:mode=1777,nosuid,nodev,noexec \
+     --tmpfs /var/lib/cursor-agent:mode=0700,nosuid,nodev,noexec \
+     --mount "type=bind,source=$PWD/src/tests/services/cursor_container_smoke.py,target=/tmp/cursor-smoke.py,readonly" \
+     --entrypoint python code-agent-agents:uid-isolation /tmp/cursor-smoke.py
+   ```
+
+   On a test deployment, complete browser login, restart `agents` and confirm
+   it is still connected. Send a request with `stream: true` through the OpenAI
+   client, verify several text deltas arrive before completion, then disconnect
+   during a longer response and confirm a subsequent request succeeds.
 3. Open **AI Vendors → Cursor subscription**, click **Connect Cursor**, and
    complete the browser login. Select the models to offer and click **Enable
    subscription**. Model IDs come from the connected account. Use **Refresh

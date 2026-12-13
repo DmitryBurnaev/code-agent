@@ -10,6 +10,9 @@
 !agents/
 !agents/__init__.py
 !agents/app.py
+!agents/acp.py
+!agents/ipc.py
+!agents/mcp_bridge.py
 !agents/protocol.py
 **/.env*
 **/.ssh

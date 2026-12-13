@@ -63,6 +63,6 @@ ENTRYPOINT ["/bin/sh", "/app/docker-entrypoint"]
 FROM base AS tests
 
 COPY pyproject.toml .
-COPY agents/app.py agents/acp.py agents/mcp_bridge.py ./agents/
+COPY agents/app.py agents/acp.py agents/mcp_bridge.py agents/ipc.py ./agents/
 
 ENTRYPOINT ["/bin/sh", "/app/docker-entrypoint"]

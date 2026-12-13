@@ -2,8 +2,9 @@
 
 import asyncio
 from collections.abc import AsyncGenerator
-from contextlib import aclosing, asynccontextmanager, suppress
+from contextlib import ExitStack, aclosing, asynccontextmanager, suppress
 from copy import deepcopy
+import errno
 import hmac
 import json
 import logging
@@ -11,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import stat
 import tempfile
 from time import monotonic
 from typing import Annotated, Literal, cast
@@ -22,6 +24,7 @@ from starlette.responses import JSONResponse, StreamingResponse
 from starlette.types import Receive, Scope, Send
 
 from agents.acp import ACPError, stream_web_search
+from agents.ipc import HTTP_UID, CLIError, CursorRunner, RunnerClient
 from agents.protocol import (
     MAX_CURSOR_HISTORY_BYTES,
     MODEL_ID,
@@ -42,6 +45,7 @@ logger = logging.getLogger(__name__)
 CLI_UID = 1008
 RUN_TIMEOUT = 120
 AUTH_PATHS = (".config/cursor/auth.json", ".cursor/auth.json")
+MAX_AUTH_BYTES = 1024 * 1024
 ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 CLI_MODEL_LINE = re.compile(rf"^({MODEL_ID.pattern})\s+-\s+\S")
 RESTRICTIONS = {
@@ -62,22 +66,6 @@ RESTRICTIONS = {
         ],
     },
 }
-
-
-class CLIError(Exception):
-    def __init__(
-        self,
-        code: CursorErrorCode,
-        status: int = 502,
-        *,
-        reason: str = "unspecified",
-        exit_code: int | None = None,
-    ) -> None:
-        self.code = code
-        self.status = status
-        self.reason = reason
-        self.exit_code = exit_code
-        super().__init__(code)
 
 
 def parse_models(output: str) -> list[str]:
@@ -136,6 +124,17 @@ class CursorCLI:
             "logged_in" if connected else "error" if self.error else "logged_out"
         )
         return CursorStatus(state=state, error=self.error)
+
+    async def get_status(self) -> CursorStatus:
+        return self.status()
+
+    async def health(self) -> bool:
+        return os.access(self.executable, os.X_OK)
+
+    async def shutdown(self) -> None:
+        if self.login_task is not None and not self.login_task.done():
+            self.login_task.cancel()
+            await asyncio.gather(self.login_task, return_exceptions=True)
 
     def _stored_auth(self, path: str) -> Path:
         return self.state / path
@@ -248,20 +247,48 @@ class CursorCLI:
 
     def _save_auth(self, home: Path) -> None:
         for relative in AUTH_PATHS:
-            source = home / relative
-            if (
-                not source.is_file()
-                or source.is_symlink()
-                or not source.resolve().is_relative_to(home)
-            ):
+            content = self._read_auth(home, Path(relative))
+            if content is None:
                 continue
             target = self._stored_auth(relative)
             target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as file:
-                file.write(source.read_bytes())
+                file.write(content)
                 file.flush()
                 temporary = Path(file.name)
             temporary.replace(target)
+
+    def _read_auth(self, directory: Path, relative: Path) -> bytes | None:
+        directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        try:
+            with ExitStack() as opened:
+                parent = os.open(directory, directory_flags)
+                opened.callback(os.close, parent)
+                for part in relative.parts[:-1]:
+                    parent = os.open(part, directory_flags, dir_fd=parent)
+                    opened.callback(os.close, parent)
+                fd = os.open(
+                    relative.name,
+                    os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                    dir_fd=parent,
+                )
+                with os.fdopen(fd, "rb") as source:
+                    info = os.fstat(source.fileno())
+                    if (
+                        not stat.S_ISREG(info.st_mode)
+                        or info.st_uid != self.uid
+                        or info.st_nlink != 1
+                        or info.st_size > MAX_AUTH_BYTES
+                    ):
+                        return None
+                    data = source.read(MAX_AUTH_BYTES + 1)
+                    return data if len(data) <= MAX_AUTH_BYTES else None
+        except FileNotFoundError, NotADirectoryError:
+            return None
+        except OSError as exc:
+            if exc.errno != errno.ELOOP:
+                logger.warning("Cursor auth file could not be read errno=%s", exc.errno)
+            return None
 
     def _stop(self) -> None:
         if self.process is not None:
@@ -593,7 +620,7 @@ class RunResponse(StreamingResponse):
                 await self.events.aclose()
 
 
-def create_app(cli: CursorCLI, secret: str) -> FastAPI:
+def create_app(cli: CursorRunner, secret: str) -> FastAPI:
     async def check_secret(authorization: Annotated[str, Header()] = "") -> None:
         if not secret or not hmac.compare_digest(
             authorization.encode(), f"Bearer {secret}".encode()
@@ -611,12 +638,12 @@ def create_app(cli: CursorCLI, secret: str) -> FastAPI:
 
     @app.get("/health")  # nosemgrep: useless-inner-function
     async def health() -> JSONResponse:
-        available = os.access(cli.executable, os.X_OK)
+        available = await cli.health()
         return JSONResponse({"cli_available": available}, status_code=200 if available else 503)
 
     @app.get("/auth/status")  # nosemgrep: useless-inner-function
     async def status() -> CursorStatus:
-        return cli.status()
+        return await cli.get_status()
 
     @app.post("/auth/login")  # nosemgrep: useless-inner-function
     async def login() -> CursorLogin:
@@ -640,5 +667,16 @@ def create_app(cli: CursorCLI, secret: str) -> FastAPI:
 
 
 def app_factory() -> FastAPI:
-    cli = CursorCLI(Path("/opt/cursor/dist-package/cursor-agent"), Path("/var/lib/cursor-agent"))
-    return create_app(cli, os.environ.get("CURSOR_AGENTS_SECRET", ""))
+    status = Path("/proc/self/status").read_text(encoding="ascii")
+    fields = dict(line.split(":", 1) for line in status.splitlines() if ":" in line)
+    if (
+        any(int(uid) != HTTP_UID for key in ("Uid", "Gid") for uid in fields[key].split())
+        or os.getgroups()
+        or any(int(fields[key].strip(), 16) for key in ("CapEff", "CapPrm", "CapAmb"))
+        or fields["NoNewPrivs"].strip() != "1"
+    ):
+        raise RuntimeError("Cursor HTTP service must start as its unprivileged user")
+    return create_app(
+        RunnerClient(Path(os.environ["CURSOR_RUNNER_SOCKET"])),
+        os.environ.get("CURSOR_AGENTS_SECRET", ""),
+    )

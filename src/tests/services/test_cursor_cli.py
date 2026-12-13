@@ -1,16 +1,19 @@
 """Exercise the actual subprocess and private HTTP contract using a test executable."""
 
 import asyncio
+from collections.abc import AsyncGenerator, Generator
 import json
 import os
 from pathlib import Path
 import sys
+import tempfile
 import textwrap
 
 import httpx
 import pytest
 
 from agents.app import CursorCLI, create_app
+from agents.ipc import REQUEST_LIMIT, CLIError, RunnerClient, serve_request
 from agents.protocol import CursorMessage, CursorRun, CursorTool
 
 FAKE_CLI = r"""
@@ -208,3 +211,100 @@ async def test_runner_returns_client_tool_without_executing_it(
     assert "Paris" not in caplog.text
     assert cli.process is None
     assert not cli.lock.locked()
+
+
+@pytest.fixture
+def socket_path() -> Generator[Path]:
+    # Keep below sockaddr_un's path limit even with macOS's long TMPDIR.
+    with tempfile.TemporaryDirectory(prefix="cursor-ipc-", dir="/tmp") as directory:
+        yield Path(directory) / "runner.sock"
+
+
+@pytest.fixture
+async def runner_client(cli: CursorCLI, socket_path: Path) -> AsyncGenerator[RunnerClient]:
+    async def accept(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        # macOS does not expose Linux SO_PEERCRED. The Linux smoke test checks actual UIDs.
+        await serve_request(cli, reader, writer, lambda _writer: os.getuid(), os.getuid())
+
+    async with await asyncio.start_unix_server(accept, socket_path, limit=REQUEST_LIMIT):
+        yield RunnerClient(socket_path)
+
+
+async def test_http_over_socket_preserves_login_stream_tools_and_logout(
+    cli: CursorCLI, runner_client: RunnerClient
+) -> None:
+    app = create_app(runner_client, "fixture-shared-secret")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app),
+        base_url="http://agents",
+        headers={"Authorization": "Bearer fixture-shared-secret"},
+    ) as client:
+        assert (await client.get("/health")).json() == {"cli_available": True}
+        assert (await client.post("/auth/login")).status_code == 200
+        assert cli.login_task is not None
+        await asyncio.wait_for(cli.login_task, timeout=5)
+        assert (await client.get("/auth/status")).json()["state"] == "logged_in"
+        assert (await client.get("/models?refresh=true")).json()["models"] == ["fixture", "auto"]
+        payload = run_request("client-tool")
+        payload.tools = [CursorTool(name="weather", parameters={"type": "object"})]
+        response = await client.post("/run", json=payload.model_dump())
+        assert response.headers["content-type"] == "application/x-ndjson"
+        event = json.loads(response.text)
+        assert event["type"] == "tool_call"
+        assert event["name"] == "weather"
+        assert json.loads(event["arguments"]) == {"city": "Paris"}
+        assert (await client.post("/auth/logout")).json()["state"] == "logged_out"
+
+
+async def test_unix_disconnect_reaps_cli_and_releases_lock(
+    cli: CursorCLI, runner_client: RunnerClient
+) -> None:
+    await connect(cli)
+    run = runner_client.run(run_request("hold"))
+    assert json.loads(await anext(run)) == {"type": "delta", "text": "hello"}
+    process = cli.process
+    assert process is not None
+    await run.aclose()
+    async with asyncio.timeout(5):
+        while cli.lock.locked():
+            await asyncio.sleep(0.01)
+    assert process.returncode is not None
+    assert cli.process is None
+
+
+async def test_unix_runner_rejects_another_uid(cli: CursorCLI, socket_path: Path) -> None:
+    async def accept(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await serve_request(cli, reader, writer, lambda _writer: os.getuid() + 1, os.getuid())
+
+    async with await asyncio.start_unix_server(accept, socket_path, limit=REQUEST_LIMIT):
+        with pytest.raises(CLIError) as error:
+            await RunnerClient(socket_path).login()
+    assert error.value.code == "upstream_unavailable"
+    assert cli.login_task is None
+
+
+@pytest.mark.parametrize("kind", ["file_link", "directory_link", "hard_link", "fifo"])
+def test_persist_auth_rejects_untrusted_file_types(
+    cli: CursorCLI, tmp_path: Path, kind: str
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    external_auth = outside / "auth.json"
+    external_auth.write_bytes(b"fixture")
+    config = home / ".cursor"
+    auth = config / "auth.json"
+    if kind == "directory_link":
+        config.symlink_to(outside, target_is_directory=True)
+    else:
+        config.mkdir()
+        match kind:
+            case "file_link":
+                auth.symlink_to(external_auth)
+            case "hard_link":
+                auth.hardlink_to(external_auth)
+            case "fifo":
+                os.mkfifo(auth)
+    cli._save_auth(home)
+    assert not (cli.state / ".cursor" / "auth.json").exists()
