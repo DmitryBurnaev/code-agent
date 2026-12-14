@@ -75,19 +75,11 @@ class TestProxyAPI:
             "id": "test-completion-id",
             "choices": [{"message": {"content": "Pong"}}],
         }
+        assert response.request.headers["authorization"] == f"Bearer {auth_test_token}"
         mock_proxy_service.handle_request.assert_awaited_once_with(
             ProxyRequestData(
                 method="POST",
-                headers={
-                    "host": "testserver",
-                    "accept": "*/*",
-                    "accept-encoding": "gzip, deflate",
-                    "connection": "keep-alive",
-                    "authorization": f"Bearer {auth_test_token}",
-                    "user-agent": "testclient",
-                    "content-length": "197",
-                    "content-type": "application/json",
-                },
+                headers=dict(response.request.headers),
                 query_params={},
                 body=chat_request,
             ),
@@ -159,19 +151,11 @@ class TestProxyAPI:
             assert word in content, "Word '{}' not found in response".format(word)
 
         # Verify service was called correctly
+        assert response.request.headers["authorization"] == f"Bearer {auth_test_token}"
         mock_proxy_service.handle_request.assert_awaited_once_with(
             ProxyRequestData(
                 method="POST",
-                headers={
-                    "host": "testserver",
-                    "accept-encoding": "gzip, deflate",
-                    "connection": "keep-alive",
-                    "authorization": f"Bearer {auth_test_token}",
-                    "user-agent": "testclient",
-                    "accept": "text/event-stream",
-                    "content-length": "196",
-                    "content-type": "application/json",
-                },
+                headers=dict(response.request.headers),
                 query_params={},
                 body=chat_request,
             ),
@@ -201,17 +185,11 @@ class TestProxyAPI:
         response = client.delete(f"/api/ai-proxy/chat/completions/{completion_id}")
 
         assert response.status_code == 200
+        assert response.request.headers["authorization"] == f"Bearer {auth_test_token}"
         mock_proxy_service.handle_request.assert_awaited_once_with(
             ProxyRequestData(
                 method="DELETE",
-                headers={
-                    "host": "testserver",
-                    "accept": "*/*",
-                    "accept-encoding": "gzip, deflate",
-                    "connection": "keep-alive",
-                    "authorization": f"Bearer {auth_test_token}",
-                    "user-agent": "testclient",
-                },
+                headers=dict(response.request.headers),
                 query_params={},
                 body=None,
                 completion_id=completion_id,

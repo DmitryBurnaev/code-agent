@@ -169,6 +169,9 @@ jobs:
   opengrep:
     name: opengrep
     runs-on: ubuntu-24.04
+    env:
+      SEMGREP_LOG_FILE: ${{ runner.temp }}/opengrep.log
+      SEMGREP_SETTINGS_FILE: ${{ runner.temp }}/opengrep-settings.yml
     steps:
       - uses: actions/checkout@v5
         with:

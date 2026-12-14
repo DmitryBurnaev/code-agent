@@ -159,6 +159,17 @@ Forms carry narrowly scoped `nosemgrep` comments referencing
 `CSRFProtectionMiddleware`, whose HTTP regressions cover all current mutations.
 Do not copy these exceptions into templates served outside that middleware.
 
+The Cursor service also uses local rule-specific comments for FastAPI handlers
+registered by decorators, its configured executable launched with an argument
+vector and no shell, and the MCP bridge's bounded wait for the parent to stop
+the process group. These are not general exclusions: review them if executable
+selection, process launching, routing, or the tool bridge changes.
+
+OpenGrep's log and settings paths are set to the runner's temporary directory.
+For a local sandboxed run, set `SEMGREP_LOG_FILE` and `SEMGREP_SETTINGS_FILE` to
+writable temporary paths; otherwise OpenGrep may fail before scanning when its
+default home-directory paths are not writable.
+
 ## Browser request forgery protection
 
 Web and admin mutations require a source matching the request's scheme, hostname

@@ -6,7 +6,7 @@
     <title>Code Agent — {{ title }}</title>
     <link rel="stylesheet" href="/static/css/code-agent.css?v={{ static_assets_version }}">
 </head>
-{% from "snippets/icons.html" import icon_dashboard, icon_clock, icon_code, icon_menu, icon_close, icon_chevron_down, icon_logout %}
+{% from "snippets/icons.html" import icon_dashboard, icon_clock, icon_code, icon_chat, icon_menu, icon_close, icon_chevron_down, icon_logout %}
 <body>
     {% block body %}
     <div class="app-shell">
@@ -29,6 +29,8 @@
                     {{ icon_dashboard("icon") }}
                     {% elif link.slug == "time_tracker" %}
                     {{ icon_clock("icon") }}
+                    {% elif link.slug == "ai_chat" %}
+                    {{ icon_chat("icon") }}
                     {% endif %}
                     <span>{{ link.title }}</span>
                 </a>

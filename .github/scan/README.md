@@ -37,6 +37,12 @@ The filesystem scan uses the checks embedded in the pinned Trivy binary
 vulnerability database still downloads separately, and a failure to obtain it
 fails the scan.
 
+The main service uses `python:3.14-alpine3.24` and upgrades the Alpine
+BusyBox, OpenSSL and zlib packages during the build. Its Python version remains
+3.14. Rebuild and scan the actual service image for each target architecture;
+the separate Cursor agents image still uses Debian for the Cursor CLI and has
+its own runtime and isolation requirements.
+
 ## Image-only exception: pip's setuptools SBOM
 
 `trivy-image-ignore.rego` suppresses `CVE-2025-47273`, `CVE-2026-59890`, and
@@ -67,6 +73,15 @@ the base image, pip, platform, or scanner, and remove the exception when no
 longer needed. A changed layer is deliberately not covered. The separate
 setuptools development dependency was upgraded to 84.2.1 to address the
 filesystem finding without an exception.
+
+On 2026-12-11, linux/amd64 service image
+`sha256:0de07aeef323e2f74f91e116a16748861609731b2e8ffd64019d885128ebb10c`
+was inspected after switching to Python 3.14 on Alpine. Its base layer
+`sha256:628c5a625cb7accf11577ac826bd9d77c4d659f17046eb266ebd0a2ac27046fa`
+reports setuptools 70.3.0 via its SBOM. The image had no installed setuptools;
+its ensurepip wheel contained no setuptools-named files, and installed pip
+contained vendored `pkg_resources`. The same exception includes this inspected
+layer only; all other vulnerabilities remain visible.
 
 For a disposable local check, use a trusted Trivy installation and an isolated
 Docker daemon. From the repository root, after reviewing the image build:

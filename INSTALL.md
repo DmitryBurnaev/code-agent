@@ -12,6 +12,8 @@
 Released images support both `linux/amd64` and `linux/arm64`. Docker selects the
 matching image automatically when pulling a release from GHCR, so deployment on
 an ARM64 server uses the same `DOCKER_IMAGE` value as an AMD64 server.
+Both services run on Python 3.14. The app uses Alpine 3.24; Cursor agents use
+Debian 13 (Trixie).
 
 ## Service Installation
 
@@ -23,6 +25,7 @@ and manually copy these files from the chosen release checkout:
 | Repository file | Server path |
 | --- | --- |
 | `etc/docker-compose.yml` | `/opt/code-agent/docker-compose.yml` |
+| `agents/cursor-seccomp.json` | `/opt/code-agent/cursor-seccomp.json` |
 | `etc/bin/*` | `/opt/code-agent/bin/` |
 | `etc/nginx.conf` | `/opt/code-agent/nginx.conf` |
 | `etc/code-agent.service` | `/opt/code-agent/code-agent.service` |
@@ -51,7 +54,7 @@ printf 'DOCKER_IMAGE=ghcr.io/dmitryburnaev/code-agent:RELEASE_TAG\n' > "${TARGET
 chown -R code-agent-srv:code-agent-srv "${TARGET_DIR}"
 usermod -a -G docker code-agent-srv
 find "${TARGET_DIR}" -type d -exec chmod 2770 {} +
-chmod 660 "${TARGET_DIR}/docker-compose.yml" "${TARGET_DIR}/nginx.conf" "${TARGET_DIR}/code-agent.service" "${TARGET_DIR}/.env.template" "${TARGET_DIR}/.version"
+chmod 660 "${TARGET_DIR}/docker-compose.yml" "${TARGET_DIR}/cursor-seccomp.json" "${TARGET_DIR}/nginx.conf" "${TARGET_DIR}/code-agent.service" "${TARGET_DIR}/.env.template" "${TARGET_DIR}/.version"
 chmod 770 "${TARGET_DIR}"/bin/*
 
 # make env-file
@@ -92,6 +95,84 @@ storage services later. Without it, only the app starts. For an external DB,
 create the database first: the entrypoint runs migrations immediately. Existing
 installations using bundled PostgreSQL must add `COMPOSE_PROFILES=local-storage`
 before updating. Stop with the old profile before changing storage mode.
+
+### Optional shared Cursor subscription
+
+Before enabling shared access, verify that the account's Cursor plan allows this
+deployment. Requests from all granted users draw on the connected account's
+usage and billing. See [Cursor Terms](https://cursor.com/terms-of-service) and
+[Acceptable Use Policy](https://cursor.com/acceptable-use-policy).
+
+1. Set the same `CURSOR_AGENTS_SECRET` for both services in `.env`. In a source
+   checkout, `make secrets` fills this setting automatically. Add the `agents` profile
+   alongside any storage profile (for example `COMPOSE_PROFILES=local-storage,agents`).
+2. For local development, use `make agents` from the repository root to build
+   and start the Cursor service. Its host binding is configured through
+   `CURSOR_AGENTS_HOST` and `CURSOR_AGENTS_PORT`, defaulting to `0.0.0.0:8080`.
+   A native app connects to `CURSOR_AGENTS_URL`, defaulting to
+   `http://127.0.0.1:8080`. When changing the published port, set the URL to the
+   matching port. To build only
+   its image, run `docker build -t code-agent-agents:local agents`. For a server
+   deployment, set
+   `CURSOR_AGENTS_IMAGE=ghcr.io/dmitryburnaev/code-agent-agents:RELEASE_TAG`
+   using the same version as `DOCKER_IMAGE`. Run `docker compose pull agents` and
+   `docker compose up -d app`. A version tag publishes a separate AMD64/ARM64
+   agents image from `agents/Dockerfile`.
+   The Compose app reaches `http://agents:8080` on the private Compose network. The
+   `cursor-auth` volume stores Cursor login state.
+   The HTTP process runs as `cursor-http` (UID 1009) without Linux capabilities.
+   A separate process uses the container's restricted capabilities to manage
+   the login volume and run Cursor CLI as UID 1008. It listens only on a Unix
+   socket and accepts connections from UID 1009. The shared HTTP secret is
+   available to the HTTP process and Docker's configured health check. The
+   runner and CLI do not inherit it, and the HTTP process cannot read the
+   persistent login volume. Existing root-owned login volumes are reused.
+   The agents service uses `bubblewrap` and `cursor-seccomp.json` for its nested
+   Cursor sandbox. The profile is based on Docker's default profile at Moby
+   revision `a0fa70805f742f7da15b367770d802ea2a86c68b`; it adds only the
+   namespace and mount syscalls needed by the sandbox. The extra rules permit
+   nested user namespaces and increase the kernel attack surface. Keep this
+   pinned profile updated alongside Docker's upstream security profile, and
+   ensure the host permits unprivileged user namespaces. Host security policies
+   can still prevent nested sandboxes. The upstream profile is licensed under Apache 2.0; its
+   license is included as `agents/MOBY-PROFILES-LICENSE` in the source checkout.
+   To verify UID separation and the Cursor sandbox before switching the running
+   service, run the following from the repository root on the target Docker host.
+   This uses an isolated image tag, a temporary login directory, and a synthetic
+   secret. It makes no Cursor network requests.
+
+   ```bash
+   docker build -t code-agent-agents:uid-isolation agents
+   docker run --rm --init --network none --read-only \
+     --cap-drop ALL --cap-add CHOWN --cap-add KILL --cap-add SETGID \
+     --cap-add SETUID --cap-add DAC_OVERRIDE \
+     --security-opt no-new-privileges:true --security-opt seccomp=./agents/cursor-seccomp.json \
+     --tmpfs /tmp:mode=1777,nosuid,nodev,noexec \
+     --tmpfs /var/lib/cursor-agent:mode=0700,nosuid,nodev,noexec \
+     --mount "type=bind,source=$PWD/src/tests/services/cursor_container_smoke.py,target=/tmp/cursor-smoke.py,readonly" \
+     --entrypoint python code-agent-agents:uid-isolation /tmp/cursor-smoke.py
+   ```
+
+   On a test deployment, complete browser login, restart `agents` and confirm
+   it is still connected. Send a request with `stream: true` through the OpenAI
+   client, verify several text deltas arrive before completion, then disconnect
+   during a longer response and confirm a subsequent request succeeds.
+3. Open **AI Vendors → Cursor subscription**, click **Connect Cursor**, and
+   complete the browser login. Select the models to offer and click **Enable
+   subscription**. Model IDs come from the connected account. Use **Refresh
+   models** to update the catalog and **Save models** to change the selection.
+   Allow Auto only if you want Cursor to choose the underlying model.
+4. In **Users**, grant **LLM** and **AI subscriptions** to each user who should
+   use the plan. The API catalog then includes authorized `cursor:<model-id>`
+   entries. Pass an exact ID in each chat request. The proxy also supports
+   client-executed function calls through `tools`; see
+   [Cursor client tools](docs/cursor-client-tools.md) for the request format and
+   current limitations. For the bundled client, add `--subscription` to omit
+   sampling and token-limit parameters. OpenAI vendor requests use an API key.
+
+Disconnect from the same admin page to clear the Cursor login. Remove the
+`agents` profile and stop that service to disable the integration. A database
+downgrade requires an API URL and key on each vendor you intend to retain.
 
 ### Setup for deployment
 

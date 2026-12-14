@@ -116,6 +116,68 @@ async def stream_proxy_service(
 
 class TestProxyService:
 
+    @pytest.mark.parametrize("stream", [False, True])
+    async def test_forward_openai_client_tools_and_results(
+        self,
+        request_data: ProxyRequestData,
+        proxy_service: ProxyService,
+        mock_http_client: AsyncMock,
+        mock_response: AsyncMock,
+        stream: bool,
+    ) -> None:
+        payload = {
+            "model": "openai:gpt-4",
+            "stream": stream,
+            "messages": [
+                {"role": "user", "content": "Weather?"},
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {"name": "weather", "arguments": "{}"},
+                        }
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "call_1", "content": "sunny"},
+            ],
+            "tools": [
+                {
+                    "type": "function",
+                    "function": {"name": "weather", "parameters": {"type": "object"}},
+                }
+            ],
+            "tool_choice": "auto",
+        }
+        request_data.body = ChatRequest.model_validate(payload)
+        if stream:
+
+            async def chunks() -> AsyncIterator[bytes]:
+                yield b'data: {"id":"call-test","choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_2"}]}}]}\n\n'
+                yield b"data: [DONE]\n\n"
+
+            mock_response.aiter_bytes = chunks
+        else:
+            mock_response._content = b'{"choices":[{"message":{"tool_calls":[{"id":"call_2"}]},"finish_reason":"tool_calls"}]}'
+            mock_response.content = mock_response._content
+        response = await proxy_service.handle_request(request_data, ProxyEndpoint.CHAT_COMPLETION)
+        call = mock_http_client.build_request.call_args
+        assert call.kwargs["json"] == payload | {"model": "gpt-4"}
+        if stream:
+            assert isinstance(response, StreamingResponse)
+            content = b"".join(
+                [
+                    bytes(part) if not isinstance(part, str) else part.encode()
+                    async for part in response.body_iterator
+                ]
+            )
+            assert b'"tool_calls"' in content
+        else:
+            assert isinstance(response, Response)
+            assert json.loads(bytes(response.body))["choices"][0]["finish_reason"] == "tool_calls"
+
     async def test_handle_request_regular(
         self,
         request_data: ProxyRequestData,

@@ -32,7 +32,7 @@ def test_app_registers_web_routes_static_files_and_isolated_session(
     test_app: CodeAgentAPP,
 ) -> None:
     web_route_paths = {route.path for route in iter_route_contexts(views.router.routes)}
-    assert {"/", "/login", "/logout", "/time-tracker"} <= web_route_paths
+    assert {"/", "/login", "/logout", "/time-tracker", "/ai-chat"} <= web_route_paths
     assert any(getattr(route, "path", None) == "/static" for route in test_app.routes)
 
     middleware = next(
@@ -55,7 +55,7 @@ def test_login_page_and_static_assets_render(web_client: TestClient) -> None:
     assert web_client.get("/static/js/web-ui.js").status_code == 200
 
 
-@pytest.mark.parametrize("path", ["/", "/time-tracker"])
+@pytest.mark.parametrize("path", ["/", "/time-tracker", "/ai-chat"])
 def test_protected_pages_redirect_anonymous_users(web_client: TestClient, path: str) -> None:
     response = web_client.get(path, follow_redirects=False)
 
