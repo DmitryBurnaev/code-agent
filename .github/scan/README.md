@@ -37,6 +37,9 @@ The filesystem scan uses the checks embedded in the pinned Trivy binary
 vulnerability database still downloads separately, and a failure to obtain it
 fails the scan.
 
+The runtime image requires Alpine's `sqlite-libs` at `3.54.1-r0` or later,
+which contains the SQLite fixes listed in the [Alpine 3.24 security database](https://secdb.alpinelinux.org/v3.24/main.json).
+
 ## Image-only exception: pip's setuptools SBOM
 
 `trivy-image-ignore.rego` suppresses `CVE-2025-47273`, `CVE-2026-59890`, and
